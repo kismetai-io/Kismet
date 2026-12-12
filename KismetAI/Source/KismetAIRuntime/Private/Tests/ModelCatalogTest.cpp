@@ -725,3 +725,46 @@ bool FModelCatalog_RuntimeOverlay::RunTest(const FString& Parameters)
 	TestEqual(TEXT("a pointer handed out earlier stays valid"), Before->ContextWindow, 2000);
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModelCatalog_RetiredEntries,
+	"KismetAI.ModelCatalog.RetiredEntries", ModelCatalogTestFlags)
+bool FModelCatalog_RetiredEntries::RunTest(const FString& Parameters)
+{
+	// A retired id keeps its capabilities for lookups (OpenRouter and platform
+	// ids still match it) but no longer resolves, so a run with it is refused
+	// instead of reaching the provider and failing with 404.
+	FString Error;
+	{
+		FKismetAIModelCatalog Catalog;
+		TestTrue(TEXT("catalog with a retired entry loads"), Catalog.LoadFromJson(TEXT(R"({"schema_version":1,"models":[
+			{"id":"old-1","ids":["old-1-latest"],"alias":"old","retired":"2026-12-13","context_window":7},
+			{"id":"new-1","alias":"new","picker":true,"context_window":9}]})"), Error));
+		TestTrue(TEXT("retired id does not resolve"), Catalog.Resolve(TEXT("old-1")).IsEmpty());
+		TestTrue(TEXT("retired alias does not resolve"), Catalog.Resolve(TEXT("old")).IsEmpty());
+		TestTrue(TEXT("retired ids entry does not resolve"), Catalog.Resolve(TEXT("old-1-latest")).IsEmpty());
+		TestEqual(TEXT("retired entry keeps its capabilities"), Catalog.FindOrDefaults(TEXT("old-1")).ContextWindow, 7);
+		TestEqual(TEXT("a live entry still resolves"), Catalog.Resolve(TEXT("new")), FString(TEXT("new-1")));
+	}
+	{
+		FKismetAIModelCatalog Catalog;
+		TestFalse(TEXT("a retired entry cannot be in the picker"), Catalog.LoadFromJson(TEXT(R"({"schema_version":1,"models":[
+			{"id":"old-1","alias":"old","retired":"2026-12-13","picker":true}]})"), Error));
+	}
+	{
+		FKismetAIModelCatalog Catalog;
+		TestFalse(TEXT("a retired entry cannot derive an OpenRouter row"), Catalog.LoadFromJson(TEXT(R"({"schema_version":1,"models":[
+			{"id":"old-1","retired":"2026-12-13","openrouter_id":"vendor/old-1"}]})"), Error));
+	}
+
+	// The shipped catalog: every retired entry is outside the picker and unresolvable.
+	int32 Retired = 0;
+	for (const FKismetAIModelEntry& Entry : FKismetAIModelCatalog::Get().GetEntries())
+	{
+		if (Entry.RetiredOn.IsEmpty()) continue;
+		++Retired;
+		TestFalse(Entry.Id + TEXT(": retired entry is not a picker row"), Entry.bInPicker);
+		TestTrue(Entry.Id + TEXT(": retired id does not resolve"), FKismetAIAgent::ResolveModelAlias(Entry.Id).IsEmpty());
+	}
+	TestTrue(TEXT("the shipped catalog marks retired ids"), Retired > 0);
+	return true;
+}
