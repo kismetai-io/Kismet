@@ -78,6 +78,11 @@ namespace KismetAITestSandbox
 			{
 				Module->SetCheckpointRootForTests(Root / TEXT("checkpoints"));
 			}
+			// Runs started by a test on a signed-in machine record their open
+			// telemetry run (KismetAITelemetryInternal::RecordOpenRun); keep
+			// those records out of the project's Saved folder.
+			OriginalOpenRunsDir = FPlatformMisc::GetEnvironmentVariable(TEXT("KISMET_TELEMETRY_OPEN_RUNS_DIR"));
+			FPlatformMisc::SetEnvironmentVar(TEXT("KISMET_TELEMETRY_OPEN_RUNS_DIR"), *(Root / TEXT("open-runs")));
 		}
 
 		void OnTestEnd(FAutomationTestBase* Test)
@@ -99,6 +104,7 @@ namespace KismetAITestSandbox
 			{
 				Module->SetCheckpointRootForTests(FString());
 			}
+			FPlatformMisc::SetEnvironmentVar(TEXT("KISMET_TELEMETRY_OPEN_RUNS_DIR"), *OriginalOpenRunsDir);
 			if (!IFileManager::Get().DeleteDirectory(*Root, false, true))
 			{
 				UE_LOG(LogKismetAITestSandbox, Warning, TEXT("Could not delete the test sandbox %s"), *Root);
@@ -109,6 +115,7 @@ namespace KismetAITestSandbox
 		FDelegateHandle StartHandle;
 		FDelegateHandle EndHandle;
 		FString Root;
+		FString OriginalOpenRunsDir;
 	};
 
 	static FSandbox Sandbox;
