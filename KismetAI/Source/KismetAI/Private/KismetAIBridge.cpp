@@ -953,6 +953,13 @@ FString UKismetAIBridge::SetProvider(const FString& ProviderId, const FString& M
 	}
 
 	FString ModelId = Model.TrimStartAndEnd();
+	// A server address in the model field (seen in run telemetry as
+	// "http://127.0.0.1:1234" and "http://localhost:8888/v1unsloth/...") would
+	// be sent to the provider as the model id. The address is the third argument.
+	if (ModelId.Contains(TEXT("://")))
+	{
+		return FString();
+	}
 	const FString Resolved = FKismetAIAgent::ResolveModelAlias(ModelId);
 	if (!Resolved.IsEmpty())
 	{
