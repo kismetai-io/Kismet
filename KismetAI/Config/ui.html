@@ -56,6 +56,10 @@
 	--ue-selection-inactive: #5F2EC7;
 	--ue-window-border: #121212;
 	--ue-mention-highlight: rgba(90, 28, 231, 0.38);  /* --ue-primary @ 38% — inline @-mention highlight */
+	--ue-primary-tint: rgba(90, 28, 231, 0.12);        /* --ue-primary @ 12% — update banner */
+	--ue-primary-tint-border: rgba(90, 28, 231, 0.35);
+	--ue-error-tint: rgba(255, 66, 110, 0.10);         /* --ue-error @ 10% */
+	--ue-error-tint-border: rgba(255, 66, 110, 0.35);
 
 	/* Composer pill buttons — shared by the Agent/Plan mode pill and the plan
 	   card's View/Build buttons so they stay visually identical. */
@@ -1730,12 +1734,12 @@ body.mode-plan-active .send-btn:disabled {
 	flex-shrink: 0;
 }
 #update-banner.update-available {
-	background: rgba(90, 28, 231, 0.12);
-	border-bottom-color: rgba(90, 28, 231, 0.35);
+	background: var(--ue-primary-tint);
+	border-bottom-color: var(--ue-primary-tint-border);
 }
 #update-banner.update-error {
-	background: rgba(255, 66, 110, 0.10);
-	border-bottom-color: rgba(255, 66, 110, 0.35);
+	background: var(--ue-error-tint);
+	border-bottom-color: var(--ue-error-tint-border);
 }
 #update-banner-text {
 	flex: 1;
@@ -1762,10 +1766,21 @@ body.mode-plan-active .send-btn:disabled {
 	cursor: pointer;
 }
 #update-banner-actions button.primary {
-	background: var(--ue-accent, #5A1CE7);
-	border-color: var(--ue-accent, #5A1CE7);
-	color: #fff;
+	background: var(--ue-primary);
+	border-color: var(--ue-primary);
+	color: var(--ue-foreground-hover);
 }
+#update-banner-actions button.primary:hover {
+	background: var(--ue-primary-hover);
+	border-color: var(--ue-primary-hover);
+}
+#update-banner-actions button.link {
+	background: transparent;
+	border-color: transparent;
+	color: var(--ue-primary-soft);
+	padding: 4px 6px;
+}
+#update-banner-actions button.link:hover { color: var(--ue-foreground-hover); }
 #update-banner-close {
 	background: transparent;
 	color: var(--ue-dim);
@@ -2952,7 +2967,7 @@ body.chat-empty #key-hint.visible { display: block; }
 <div id="update-banner" style="display:none">
 	<div id="update-banner-text"></div>
 	<div id="update-banner-actions"></div>
-	<button id="update-banner-close" type="button" title="Dismiss" aria-label="Dismiss" onclick="hideUpdateBanner()">×</button>
+	<button id="update-banner-close" type="button" title="Not now" aria-label="Not now" onclick="dismissUpdateBanner()">×</button>
 </div>
 
 <!-- ── Tab Bar ── -->
@@ -8424,79 +8439,99 @@ function startUpdateCheck() {
 	window.ue.kismetai.checkforupdate();
 }
 
-// Fired once on editor launch (gated C++-side via AutoCheckForUpdate).
-// Result goes into the persistent banner so it survives tab/chat switches.
+// Fired on every panel load until the banner is closed (gated C++-side via
+// AutoCheckForUpdate). Result goes into the persistent banner so it survives
+// tab/chat switches.
 function autoStartUpdateCheck() {
 	if (!(window.ue && window.ue.kismetai && window.ue.kismetai.autocheckforupdate)) return;
 	updateCheckIsAuto = true;
 	window.ue.kismetai.autocheckforupdate();
 }
 
-var updateBannerAutoCloseTimer = null;
+var KISMET_RELEASES_URL = 'https://kismetai.io/releases/';
+var KISMET_DOWNLOAD_URL = 'https://kismetai.io/download';
+var updateBannerOffer = null;
+
+// The user's choice on an update prompt, for the update funnel telemetry.
+// step: update_accepted | update_dismissed; source: launch_banner | update_command.
+function reportUpdateChoice(step, source) {
+	if (window.ue && window.ue.kismetai && window.ue.kismetai.reportupdatechoice) {
+		window.ue.kismetai.reportupdatechoice(step, source);
+	}
+}
+
+function releaseNotesUrl(version) {
+	return KISMET_RELEASES_URL + encodeURIComponent(version || '');
+}
 
 function hideUpdateBanner() {
-	if (updateBannerAutoCloseTimer) {
-		clearTimeout(updateBannerAutoCloseTimer);
-		updateBannerAutoCloseTimer = null;
-	}
 	const el = document.getElementById('update-banner');
 	if (el) el.style.display = 'none';
 }
 
+// The banner's close button: "not now" for this editor session.
+function dismissUpdateBanner() {
+	if (updateBannerOffer) reportUpdateChoice('update_dismissed', 'launch_banner');
+	updateBannerOffer = null;
+	hideUpdateBanner();
+}
+
+function addBannerButton(actEl, label, className, onClick) {
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	if (className) btn.className = className;
+	btn.textContent = label;
+	btn.addEventListener('click', onClick);
+	actEl.appendChild(btn);
+	return btn;
+}
+
+// Launch-time banner. It appears only when a newer version exists: a failed
+// check or an up-to-date plugin shows nothing (/update reports both).
 function showUpdateBanner(info) {
 	const banner = document.getElementById('update-banner');
 	const textEl = document.getElementById('update-banner-text');
 	const actEl  = document.getElementById('update-banner-actions');
 	if (!banner || !textEl || !actEl) return;
+	if (info.error || !info.hasUpdate) return;
 
-	if (updateBannerAutoCloseTimer) {
-		clearTimeout(updateBannerAutoCloseTimer);
-		updateBannerAutoCloseTimer = null;
-	}
-	banner.classList.remove('update-available', 'update-error');
+	banner.classList.remove('update-error');
+	banner.classList.add('update-available');
 	actEl.innerHTML = '';
+	updateBannerOffer = info;
 
-	var isLatest = false;
-	if (info.error) {
-		banner.classList.add('update-error');
-		textEl.innerHTML = 'Update check failed <span class="dim">' + escapeHtml(info.error) + '</span>';
-	} else if (info.hasUpdate && info.hasMatchingAsset) {
-		banner.classList.add('update-available');
-		textEl.innerHTML =
-			'<strong>Kismet ' + escapeHtml(info.latest) + ' available</strong>' +
-			'<span class="dim">you have ' + escapeHtml(info.current || '?') +
-			(info.size ? ' (' + formatBytes(info.size) + ')' : '') + '</span>';
-		const installBtn = document.createElement('button');
-		installBtn.className = 'primary';
-		installBtn.textContent = 'Install';
-		installBtn.addEventListener('click', function() {
+	textEl.innerHTML =
+		'<strong>Kismet ' + escapeHtml(info.latest) + ' is out</strong>' +
+		'<span class="dim">You have ' + escapeHtml(info.current || '?') + '.</span>';
+	textEl.title = 'Kismet ' + (info.latest || '') + ' is out. You have ' + (info.current || '?') + '.';
+
+	addBannerButton(actEl, "What's new", 'link', function() {
+		openExternalUrl(releaseNotesUrl(info.latest));
+	});
+	if (info.hasMatchingAsset) {
+		const btn = addBannerButton(actEl, 'Update now', 'primary', function() {
+			reportUpdateChoice('update_accepted', 'launch_banner');
+			updateBannerOffer = null;
 			hideUpdateBanner();
 			startUpdateInstall(info.url);
 		});
-		actEl.appendChild(installBtn);
-	} else if (info.hasUpdate) {
-		// Latest > current but no matching engine+platform asset.
-		textEl.innerHTML =
-			'Kismet ' + escapeHtml(info.latest) + ' available ' +
-			'<span class="dim">no build for your engine + platform</span>';
+		if (info.size) btn.title = 'Downloads ' + formatBytes(info.size) + ', then asks you to restart the editor';
 	} else {
-		isLatest = true;
-		textEl.innerHTML =
-			'Kismet ' + escapeHtml(info.current || '?') +
-			' <span class="dim">latest version</span>';
+		// No package for this engine + platform: send the user to the download page.
+		addBannerButton(actEl, 'Download', 'primary', function() {
+			reportUpdateChoice('update_accepted', 'launch_banner');
+			openExternalUrl(KISMET_DOWNLOAD_URL);
+		});
 	}
 
 	banner.style.display = 'flex';
-
-	if (isLatest) {
-		updateBannerAutoCloseTimer = setTimeout(hideUpdateBanner, 5000);
-	}
 }
 
 window.onUpdateCheckResult = function(info) {
 	info = info || {};
-	if (updateCheckIsAuto) {
-		updateCheckIsAuto = false;
+	const isAuto = info.source ? info.source === 'launch_banner' : updateCheckIsAuto;
+	updateCheckIsAuto = false;
+	if (isAuto) {
 		showUpdateBanner(info);
 		return;
 	}
@@ -8508,13 +8543,6 @@ window.onUpdateCheckResult = function(info) {
 		addUpToDateCard(info);
 		return;
 	}
-	if (!info.hasMatchingAsset) {
-		addStatusMessage(
-			'Update ' + info.latest + ' is available, but no build matches your engine + platform. ' +
-			'Contact the developer.'
-		);
-		return;
-	}
 	addUpdateAvailableCard(info);
 };
 
@@ -8522,7 +8550,7 @@ function addUpToDateCard(info) {
 	const el = document.createElement('div');
 	el.className = 'ctx-card';
 	el.innerHTML =
-		'<div style="font-weight:600;color:var(--ue-foreground-header);font-size:15px">' +
+		'<div style="font-weight:600;color:var(--ue-foreground-header);font-size:14px">' +
 		'You are on the latest version</div>' +
 		'<div style="color:var(--ue-dim);font-size:13px;margin-top:2px">' +
 		'Kismet ' + escapeHtml(info.current || '?') + '</div>';
@@ -8533,28 +8561,33 @@ function addUpToDateCard(info) {
 function addUpdateAvailableCard(info) {
 	const el = document.createElement('div');
 	el.className = 'ctx-card';
-	const sizeStr = info.size ? ' (' + formatBytes(info.size) + ')' : '';
-	const notesHtml = info.notes
-		? '<div style="margin-top:8px;color:var(--ue-dim);font-size:12px;white-space:pre-wrap">' +
-			escapeHtml(info.notes) + '</div>'
-		: '';
+	const sizeStr = info.size ? ' Download: ' + formatBytes(info.size) + '.' : '';
+	const how = info.hasMatchingAsset
+		? 'Update now installs it here; then restart the editor.' + sizeStr
+		: 'There is no package for your engine and platform yet. Get it from the download page.';
 	el.innerHTML =
-		'<div style="font-weight:600;color:var(--ue-foreground-header);font-size:15px">' +
-		'Kismet ' + escapeHtml(info.latest) + ' available</div>' +
+		'<div style="font-weight:600;color:var(--ue-foreground-header);font-size:14px">' +
+		'Kismet ' + escapeHtml(info.latest) + ' is out</div>' +
 		'<div style="color:var(--ue-dim);font-size:13px;margin-top:2px">' +
-		'You have ' + escapeHtml(info.current || '?') + sizeStr + '</div>' +
-		notesHtml +
+		'You have ' + escapeHtml(info.current || '?') + '. ' + escapeHtml(how) + '</div>' +
 		'<div style="margin-top:12px;display:flex;gap:8px">' +
-		'<button class="cmd-action-btn" data-act="install">Install</button>' +
-		'<button class="cmd-action-btn" data-act="cancel">Cancel</button>' +
+		'<button class="cmd-action-btn" data-act="update">' + (info.hasMatchingAsset ? 'Update now' : 'Download') + '</button>' +
+		'<button class="cmd-action-btn" data-act="notes">What\'s new</button>' +
+		'<button class="cmd-action-btn" data-act="later">Not now</button>' +
 		'</div>';
 	chatEl.appendChild(el);
 	scrollToBottom();
-	el.querySelector('[data-act="install"]').addEventListener('click', function() {
+	el.querySelector('[data-act="update"]').addEventListener('click', function() {
+		reportUpdateChoice('update_accepted', 'update_command');
 		el.remove();
-		startUpdateInstall(info.url);
+		if (info.hasMatchingAsset) startUpdateInstall(info.url);
+		else openExternalUrl(KISMET_DOWNLOAD_URL);
 	});
-	el.querySelector('[data-act="cancel"]').addEventListener('click', function() {
+	el.querySelector('[data-act="notes"]').addEventListener('click', function() {
+		openExternalUrl(releaseNotesUrl(info.latest));
+	});
+	el.querySelector('[data-act="later"]').addEventListener('click', function() {
+		reportUpdateChoice('update_dismissed', 'update_command');
 		el.remove();
 	});
 }

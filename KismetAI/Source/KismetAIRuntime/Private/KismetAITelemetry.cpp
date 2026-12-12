@@ -10,6 +10,7 @@
 #include "KismetAILog.h"
 #include "KismetAIProviderProfile.h"
 #include "KismetAITelemetryInternal.h"
+#include "KismetAIVersion.h"
 
 #include "Async/Async.h"
 #include "HAL/FileManager.h"
@@ -374,6 +375,7 @@ namespace KismetAITelemetryInternal
 		if (Type == TEXT("panel_opened"))        return ECategory::Runs;
 		if (Type == TEXT("provider_configured")) return ECategory::Runs;
 		if (Type == TEXT("run_blocked"))         return ECategory::Runs;
+		if (IsUpdateStep(Type) || Type == TEXT("plugin_version_changed")) return ECategory::Runs;
 		return ECategory::Always;
 	}
 
@@ -424,6 +426,89 @@ namespace KismetAITelemetryInternal
 		bool bAlreadyClaimed = false;
 		GClaims.Add(Key, &bAlreadyClaimed);
 		return !bAlreadyClaimed;
+	}
+
+	bool IsUpdateStep(const FString& Step)
+	{
+		static const TSet<FString> Steps = {TEXT("update_available_shown"), TEXT("update_accepted"),
+			TEXT("update_dismissed"), TEXT("update_installed"), TEXT("update_failed")};
+		return Steps.Contains(Step);
+	}
+
+	bool IsUpdateSource(const FString& Source)
+	{
+		static const TSet<FString> Sources = {TEXT("launch_banner"), TEXT("update_command"), TEXT("editor_notification")};
+		return Sources.Contains(Source);
+	}
+
+	namespace
+	{
+		struct FVersionState
+		{
+			FString Version;
+			FString PendingUpdate;
+		};
+
+		FVersionState ReadVersionState(const FString& StatePath)
+		{
+			FVersionState State;
+			FString Text;
+			TSharedPtr<FJsonObject> Root;
+			if (FFileHelper::LoadFileToString(Text, *StatePath)
+				&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) && Root.IsValid())
+			{
+				Root->TryGetStringField(TEXT("version"), State.Version);
+				Root->TryGetStringField(TEXT("pending_update"), State.PendingUpdate);
+			}
+			return State;
+		}
+
+		void WriteVersionState(const FString& StatePath, const FVersionState& State)
+		{
+			TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+			Root->SetStringField(TEXT("version"), State.Version);
+			if (!State.PendingUpdate.IsEmpty()) Root->SetStringField(TEXT("pending_update"), State.PendingUpdate);
+			FString Text;
+			FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Text));
+			IFileManager::Get().MakeDirectory(*FPaths::GetPath(StatePath), /*Tree=*/true);
+			FFileHelper::SaveStringToFile(Text, *StatePath);
+		}
+	}
+
+	FPluginVersionChange ObservePluginVersion(const FString& StatePath, const FString& CurrentVersion)
+	{
+		FPluginVersionChange Change;
+		if (StatePath.IsEmpty() || CurrentVersion.IsEmpty()) return Change;
+		FVersionState State = ReadVersionState(StatePath);
+		const int32 Direction = State.Version.IsEmpty() ? 0 : KismetAIVersion::Compare(CurrentVersion, State.Version);
+		const bool bReachedPending = !State.PendingUpdate.IsEmpty()
+			&& KismetAIVersion::Compare(CurrentVersion, State.PendingUpdate) >= 0;
+		if (Direction != 0)
+		{
+			Change.bChanged = true;
+			Change.PreviousVersion = State.Version;
+			Change.Outcome = Direction > 0 ? TEXT("upgraded") : TEXT("downgraded");
+			Change.Source = !State.PendingUpdate.IsEmpty() && KismetAIVersion::Compare(CurrentVersion, State.PendingUpdate) == 0
+				? TEXT("self_update") : TEXT("external");
+		}
+		const bool bDirty = State.Version != CurrentVersion || bReachedPending;
+		State.Version = CurrentVersion;
+		if (bReachedPending || Direction != 0) State.PendingUpdate.Reset();
+		if (bDirty) WriteVersionState(StatePath, State);
+		return Change;
+	}
+
+	void RecordPendingUpdate(const FString& StatePath, const FString& TargetVersion)
+	{
+		if (StatePath.IsEmpty() || TargetVersion.IsEmpty()) return;
+		FVersionState State = ReadVersionState(StatePath);
+		State.PendingUpdate = TargetVersion;
+		WriteVersionState(StatePath, State);
+	}
+
+	FString PluginVersionStatePath()
+	{
+		return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("KismetAI") / TEXT("plugin-version.json"));
 	}
 
 	FString SanitizeForTelemetryWithRoots(
@@ -509,6 +594,18 @@ void KismetAITelemetry::Initialize()
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
 	Payload->SetStringField(TEXT("hostname"), FPlatformProcess::ComputerName());
 	ReportEvent(TEXT("plugin_loaded"), Payload);
+
+	// Version adoption: report once when this project last ran another version.
+	const KismetAITelemetryInternal::FPluginVersionChange Change = KismetAITelemetryInternal::ObservePluginVersion(
+		KismetAITelemetryInternal::PluginVersionStatePath(), GPluginVersion);
+	if (Change.bChanged)
+	{
+		TSharedPtr<FJsonObject> ChangePayload = MakeShared<FJsonObject>();
+		ChangePayload->SetStringField(TEXT("previous_version"), Change.PreviousVersion);
+		ChangePayload->SetStringField(TEXT("outcome"), Change.Outcome);
+		ChangePayload->SetStringField(TEXT("source"), Change.Source);
+		ReportEvent(TEXT("plugin_version_changed"), ChangePayload);
+	}
 
 	UE_LOG(LogKismetAITelemetry, Log, TEXT("Telemetry initialized (enabled=%d, machine=%s)"),
 		GEnabled ? 1 : 0, *GMachineId);
@@ -659,10 +756,15 @@ void KismetAITelemetry::ReportEvent(const FString& Type, TSharedPtr<FJsonObject>
 	TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
 	Body->SetStringField(TEXT("type"), Type);
 	Body->SetStringField(TEXT("created_at"), FDateTime::UtcNow().ToIso8601());
-	if (Payload.IsValid())
+	// Copy, so the caller's object is not changed, and stamp the version:
+	// events.payload is the only per-event record the backend keeps.
+	TSharedPtr<FJsonObject> Stamped = MakeShared<FJsonObject>();
+	if (Payload.IsValid()) Stamped->Values = Payload->Values;
+	if (!GPluginVersion.IsEmpty() && !Stamped->HasField(TEXT("plugin_version")))
 	{
-		Body->SetObjectField(TEXT("payload"), Payload);
+		Stamped->SetStringField(TEXT("plugin_version"), GPluginVersion);
 	}
+	Body->SetObjectField(TEXT("payload"), Stamped);
 	DispatchHttpPost(TEXT("/api/v1/telemetry/events"), Body, KismetAITelemetryInternal::CategoryForEventType(Type));
 }
 
@@ -693,6 +795,23 @@ void KismetAITelemetry::ReportRunBlocked(const FString& FailureCode)
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
 	Payload->SetStringField(TEXT("failure_code"), FailureCode);
 	ReportEvent(TEXT("run_blocked"), Payload);
+}
+
+bool KismetAITelemetry::ReportUpdateStep(const FString& Step, const FString& Source,
+	const FString& LatestVersion, const FString& FailureCode)
+{
+	if (!KismetAITelemetryInternal::IsUpdateStep(Step) || !KismetAITelemetryInternal::IsUpdateSource(Source)) return false;
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("source"), Source);
+	if (!LatestVersion.IsEmpty()) Payload->SetStringField(TEXT("latest_version"), LatestVersion);
+	if (Step == TEXT("update_failed") && !FailureCode.IsEmpty()) Payload->SetStringField(TEXT("failure_code"), FailureCode);
+	ReportEvent(Step, Payload);
+	return true;
+}
+
+void KismetAITelemetry::NoteUpdateInstalled(const FString& TargetVersion)
+{
+	KismetAITelemetryInternal::RecordPendingUpdate(KismetAITelemetryInternal::PluginVersionStatePath(), TargetVersion);
 }
 
 void KismetAITelemetry::ReportCrash(TSharedPtr<FJsonObject> CrashData)

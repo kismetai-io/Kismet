@@ -747,6 +747,87 @@ void FKismetAIModule::StartupModule()
 	// Telemetry pipeline: HTTP+JSONL writer + UE_LOG forwarder + crash scan.
 	// Initialize last so its plugin_loaded heartbeat carries the final state.
 	KismetAITelemetry::Initialize();
+
+	ScheduleUpdateNotification();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Launch-time update notification
+// ─────────────────────────────────────────────────────────────────────────────
+
+// The panel banner only appears once someone opens the Kismet panel. This
+// editor notification reaches users who have not opened it this session:
+// "Update" opens the panel, whose banner holds the one-click install.
+void FKismetAIModule::ScheduleUpdateNotification()
+{
+	if (!FKismetAIUpdater::IsSelfUpdateEnabled() || IsRunningCommandlet() || FApp::IsUnattended()
+		|| GIsAutomationTesting || !FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	// Let the editor finish opening so the toast is not lost behind the splash.
+	constexpr float DelaySeconds = 20.0f;
+	UpdateNotificationHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+	{
+		FKismetAIUpdater::CheckAsync([](FKismetAIUpdateInfo Info)
+		{
+			if (!Info.bHasUpdate || !FSlateApplication::IsInitialized()) return;
+			const FString Latest = Info.LatestVersion;
+			const FString Source = TEXT("editor_notification");
+
+			FNotificationInfo Notice(FText::Format(
+				NSLOCTEXT("KismetAI", "UpdateAvailableTitle", "Kismet {0} is available"), FText::FromString(Latest)));
+			Notice.SubText = FText::Format(
+				NSLOCTEXT("KismetAI", "UpdateAvailableBody", "You have {0}. Update from the Kismet panel; it takes a minute and a restart."),
+				FText::FromString(Info.CurrentVersion));
+			Notice.bFireAndForget = false;
+			Notice.ExpireDuration = 0.0f;
+			Notice.FadeOutDuration = 0.5f;
+			Notice.bUseLargeFont = false;
+			Notice.HyperlinkText = NSLOCTEXT("KismetAI", "UpdateWhatsNew", "What's new");
+			Notice.Hyperlink = FSimpleDelegate::CreateLambda([Latest]()
+			{
+				FPlatformProcess::LaunchURL(*FString::Printf(TEXT("https://kismetai.io/releases/%s"), *Latest), nullptr, nullptr);
+			});
+
+			TSharedRef<TWeakPtr<SNotificationItem>> Item = MakeShared<TWeakPtr<SNotificationItem>>();
+			auto Close = [Item]()
+			{
+				if (TSharedPtr<SNotificationItem> Pinned = Item->Pin())
+				{
+					Pinned->SetCompletionState(SNotificationItem::CS_None);
+					Pinned->ExpireAndFadeout();
+				}
+			};
+			Notice.ButtonDetails.Add(FNotificationButtonInfo(
+				NSLOCTEXT("KismetAI", "UpdateOpenPanel", "Update"),
+				NSLOCTEXT("KismetAI", "UpdateOpenPanelTip", "Open the Kismet panel to install the update"),
+				FSimpleDelegate::CreateLambda([Close, Latest, Source]()
+				{
+					KismetAITelemetry::ReportUpdateStep(TEXT("update_accepted"), Source, Latest);
+					FGlobalTabmanager::Get()->TryInvokeTab(FKismetAIModule::KismetAIPanelTabId);
+					Close();
+				}),
+				SNotificationItem::CS_Pending));
+			Notice.ButtonDetails.Add(FNotificationButtonInfo(
+				NSLOCTEXT("KismetAI", "UpdateNotNow", "Not now"),
+				FText::GetEmpty(),
+				FSimpleDelegate::CreateLambda([Close, Latest, Source]()
+				{
+					KismetAITelemetry::ReportUpdateStep(TEXT("update_dismissed"), Source, Latest);
+					Close();
+				}),
+				SNotificationItem::CS_Pending));
+
+			*Item = FSlateNotificationManager::Get().AddNotification(Notice);
+			if (TSharedPtr<SNotificationItem> Pinned = Item->Pin())
+			{
+				Pinned->SetCompletionState(SNotificationItem::CS_Pending);
+				KismetAITelemetry::ReportUpdateStep(TEXT("update_available_shown"), Source, Latest);
+			}
+		});
+		return false; // one shot
+	}), DelaySeconds);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1042,6 +1123,8 @@ void FKismetAIModule::ShutdownModule()
 	ConnectionChangedHandle.Reset();
 	FTSTicker::RemoveTicker(SignInRefreshHandle);
 	SignInRefreshHandle.Reset();
+	FTSTicker::RemoveTicker(UpdateNotificationHandle);
+	UpdateNotificationHandle.Reset();
 
 	// Flush plugin_unloaded + remove log forwarder before any subsystem teardown
 	// can produce noise the forwarder would try to capture.
