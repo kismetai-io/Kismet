@@ -20,6 +20,16 @@ namespace KismetAIProviderCodec
 		return Copy;
 	}
 
+	// The SSE event name, else the "type" field of its data. Anthropic and
+	// OpenAI Responses repeat the name in data.type, and some compatible
+	// servers send only that.
+	inline FString EventTypeOf(const FString& SseEventType, const TSharedPtr<FJsonObject>& Data)
+	{
+		FString Type = SseEventType;
+		if (Type.IsEmpty() && Data.IsValid()) { Data->TryGetStringField(TEXT("type"), Type); }
+		return Type;
+	}
+
 	inline TSharedPtr<FJsonValue> Metadata(const FString& Protocol, const TSharedPtr<FJsonObject>& Payload)
 	{
 		TSharedPtr<FJsonObject> Block = MakeShared<FJsonObject>();

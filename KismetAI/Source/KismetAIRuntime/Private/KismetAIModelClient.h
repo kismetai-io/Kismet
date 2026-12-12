@@ -26,7 +26,8 @@ public:
 	void Feed(const uint8* Bytes, int64 Length);
 
 	// End of the byte stream: dispatch a final event that has no trailing
-	// newline. Never dispatches a partial line as anything but what it parses to.
+	// newline or no closing blank line. Never dispatches a partial line as
+	// anything but what it parses to.
 	void Finish();
 
 private:
@@ -59,8 +60,16 @@ public:
 	// Credentials must never reach the curl command line: argv is world-readable
 	// through `ps` for the lifetime of the call.
 	static FString BuildCurlConfigFile(const TArray<FString>& Headers);
+	static constexpr int32 ConnectTimeoutSeconds = 10;
+	// Seconds with no bytes from the provider (before the first byte or
+	// mid-stream) before the call is abandoned. Local servers get longer: a
+	// large prompt on a CPU-bound model can take minutes to the first token.
+	static constexpr int32 CloudIdleTimeoutSeconds = 300;
+	static constexpr int32 SelfHostedIdleTimeoutSeconds = 900;
+	// Ceiling for one call that keeps streaming.
+	static constexpr int32 MaxCallSeconds = 3600;
 	static FString BuildCurlArgs(const FString& Url, const FString& ConfigPath,
-		const FString& BodyPath, const FString& OutputPath);
+		const FString& BodyPath, const FString& OutputPath, int32 IdleTimeoutSeconds = CloudIdleTimeoutSeconds);
 	static FString MakeCallScratchDir();
 	// Status and time_connect from curl's -w output ("<http_code> <time_connect>").
 	// The pipe also carries stderr, so an error line may come first: only the last

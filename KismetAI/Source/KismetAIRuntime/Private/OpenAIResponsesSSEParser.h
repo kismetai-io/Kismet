@@ -270,11 +270,14 @@ private:
 // ProcessEvent implementation
 // ─────────────────────────────────────────────────────────────────────────────
 inline bool FOpenAIStreamState::ProcessEvent(
-	const FString& EventType,
+	const FString& InEventType,
 	const TSharedPtr<FJsonObject>& Data,
 	FString& OutDelta)
 {
 	OutDelta.Reset();
+	// Every Responses event repeats its name in data.type; gateways that drop
+	// the "event:" line still send that.
+	const FString EventType = KismetAIProviderCodec::EventTypeOf(InEventType, Data);
 
 	if (!Data.IsValid())
 	{
