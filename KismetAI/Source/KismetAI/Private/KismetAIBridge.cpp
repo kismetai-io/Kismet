@@ -807,6 +807,7 @@ FString UKismetAIBridge::SetModel(const FString& ModelAlias)
 
 	FKismetAIAgentConfig Config = FKismetAIModule::Get().GetAgentConfig();
 	Config.Model = Resolved;
+	Config.ModelIdSource = TEXT("picker");
 	// A picker row names its own provider in the catalog; drop any explicit
 	// profile so Opus picked after Ollama does not get sent to Ollama.
 	Config.ProviderId.Empty();
@@ -965,6 +966,8 @@ FString UKismetAIBridge::SetProvider(const FString& ProviderId, const FString& M
 	FKismetAIAgentConfig Config = FKismetAIModule::Get().GetAgentConfig();
 	Config.ProviderId = Profile ? Profile->Id : FString();
 	Config.Model = ModelId;
+	Config.ModelIdSource = Profile && Profile->bPlan ? TEXT("plan")
+		: Resolved.IsEmpty() ? TEXT("custom") : TEXT("picker");
 	const FString Url = BaseUrl.TrimStartAndEnd();
 	if (Profile && Url == TEXT("-"))
 	{
