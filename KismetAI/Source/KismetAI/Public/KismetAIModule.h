@@ -12,6 +12,7 @@
 class FKismetAIHttpTransport;
 class FKismetAISourceJobs;
 #include "KismetAIAgent.h"
+#include "KismetAIProviderCheck.h"
 #include "KismetAIMessageQueue.h"
 
 class FKismetAISessionController;
@@ -148,6 +149,9 @@ public:
 	// InProcess because only in-editor code can call them directly.
 	KISMETAI_API bool ServeToolRoute(const TCHAR* ToolName, const TCHAR* Mode, const FKismetAICallerContext& Caller,
 		const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+	// Check the selected provider and model in the background (pre-run check
+	// cache) and tell the panels when the answer arrives. Game thread.
+	void RefreshProviderCheck(bool bForce = false);
 	// Every provider, model and key change lands here; reports provider_configured.
 	void SetAgentConfig(const FKismetAIAgentConfig& InConfig);
 
@@ -522,6 +526,7 @@ private:
 		int32 ErrorStatus = 0;        // non-zero: refused, nothing was started
 		FString ErrorCode;
 		FString ErrorMessage;
+		TSharedPtr<FJsonObject> ErrorData;  // optional detail sent as the error's data
 	};
 	// Validate, admit and start one external run on a controller worker.
 	// Game thread. Returns at once; the run continues on its worker.
@@ -540,6 +545,14 @@ private:
 	// context, grants, the worker, finalization — stays production. When set,
 	// the provider key gate is skipped.
 	TFunction<TSharedRef<FKismetAIAgent, ESPMode::ThreadSafe>(const FKismetAIAgentConfig&)> AgentFactoryForTests;
+	// Test seam: the pre-run provider check a launch sees, in place of the
+	// cache. Consulted even when AgentFactoryForTests is set.
+	TFunction<TOptional<FKismetAIProviderCheckResult>(const FKismetAIAgentConfig&)> ProviderCheckForTests;
+	// The pre-run provider check for Config (KismetAIProviderCheck). Returns the
+	// fresh cached result, or nothing; never waits. With nothing fresh, or a
+	// result that refuses, it starts a check so the next launch sees a current
+	// answer. Unset under automation unless ProviderCheckForTests is set.
+	TOptional<FKismetAIProviderCheckResult> LookupProviderCheck(const FKismetAIAgentConfig& Config);
 	// Return a session's full canonical JSONL record (LoadAllEntries) so callers
 	// — the eval solver in particular — can collect the whole conversation
 	// (both sides + errors + meta) regardless of where the Saved dir lives.

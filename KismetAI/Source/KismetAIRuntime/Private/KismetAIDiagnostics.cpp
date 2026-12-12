@@ -131,7 +131,9 @@ namespace KismetAIDiagnosticsInternal
 			TEXT("opencode-go"), TEXT("opencode-go-anthropic"), TEXT("kimi-coding"), TEXT("zai-coding"), TEXT("zai-coding-cn"), TEXT("qwen-token-plan"), TEXT("qwen-token-plan-cn"), TEXT("qwen-token-plan-individual"), TEXT("qwen-token-plan-individual-cn"), TEXT("xiaomi-token-plan-ams"), TEXT("xiaomi-token-plan-sgp"), TEXT("xiaomi-token-plan-cn"), TEXT("openai-codex"), TEXT("github-copilot"), TEXT("xai"), TEXT("meta"),
 			// Refused session resumes and their journal guard (run stop reasons).
 			TEXT("unsupported_session_version"), TEXT("session_journal_missing"), TEXT("session_journal_unreadable"), TEXT("session_journal_already_exists"),
-			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key")};
+			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key"),
+			// Pre-run provider check (KismetAIProviderCheck::Codes): run_blocked codes.
+			TEXT("provider_key_rejected"), TEXT("provider_no_credit"), TEXT("model_unavailable"), TEXT("local_server_down"), TEXT("provider_rate_limited")};
 		return Set;
 	}
 

@@ -47,6 +47,8 @@ void SKismetAIPanel::Construct(const FArguments& InArgs)
 {
 	// Both tab spawners build the panel here; the event fires once per editor session.
 	KismetAITelemetry::ReportPanelOpened();
+	// Check the selected provider while the user types the first message.
+	FKismetAIModule::Get().RefreshProviderCheck();
 
 	// Check CEF availability. Note: IWebBrowserModule::IsAvailable() only returns true
 	// if the module is already loaded — it does not trigger a load. On some platforms
