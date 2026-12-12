@@ -3575,7 +3575,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 
 	// Telemetry: emit run_ended exactly once. Captures by reference so it
 	// observes the latest token stats / step counter at each exit site.
-	auto EndTelemetryRun = [&, this](const FString& Status, const FString& StopReason, const FString& ErrMsg)
+	auto EndTelemetryRun = [&, this](const FString& Status, const FString& StopReason, const FString& ErrMsg, bool bRunCompleted)
 	{
 		if (bTelemetryEndReported) return;
 		bTelemetryEndReported = true;
@@ -3593,6 +3593,8 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		P.CostUSD = TokenStats.EstimatedCostUSD;
 		P.ErrorMessage = ErrMsg;
 		P.FailureReason = TelemetryFailureReason;
+		P.Verification = OutcomeLedger.ClassifyVerification(bRunCompleted);
+		P.ChangedAssetCount = OutcomeLedger.GetChangedPackageCount();
 		KismetAITelemetry::ReportRunEnded(P);
 	};
 
@@ -3673,7 +3675,8 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 
 		EndTelemetryRun(Outcome == EKismetAIRunOutcome::Cancelled ? TEXT("cancelled")
 			: Outcome == EKismetAIRunOutcome::Completed || Outcome == EKismetAIRunOutcome::WaitingForUser
-				? TEXT("completed") : TEXT("failed"), FinalReason, Error.IsValid() ? ResultText : FString());
+				? TEXT("completed") : TEXT("failed"), FinalReason, Error.IsValid() ? ResultText : FString(),
+			Outcome == EKismetAIRunOutcome::Completed);
 		RunPhase.Store(EKismetAIRunPhase::Finished);
 		EmitMutationOutcomes();
 		if (StepCallback.IsBound()) { StepCallback.Execute(EventType, JsonObjectToString(Terminal)); }
@@ -3909,6 +3912,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 				OutcomeLedger.RecordUnknown(FString::Printf(TEXT("Earlier run %s: %s has an uncertain mutation outcome (%s); inspect before retrying."),
 					*Call.RunId, *Call.ToolName, *Call.CallId));
 		}
+		OutcomeLedger.MarkRunStart();
 		UncertainReplayKeys.Reset();
 		for (const FKismetAIReconciliation& Reconciliation : Loaded.Reconciliations)
 		{

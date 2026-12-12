@@ -3,6 +3,7 @@
 #include "KismetAIDiagnostics.h"
 #include "KismetAIToolRegistry.h"
 #include "KismetAIApiFailure.h"
+#include "KismetAIMutationOutcome.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "HAL/FileManager.h"
@@ -96,6 +97,7 @@ namespace KismetAIDiagnosticsInternal
 		if (Key == TEXT("failure_stage")) return &KismetAIApiFailure::Stages();
 		if (Key == TEXT("failure_reason")) return &KismetAIApiFailure::Reasons();
 		if (Key == TEXT("api_type")) return &KismetAIApiFailure::ApiTypes();
+		if (Key == TEXT("verification")) return &KismetAIRunVerification::Values();
 		return nullptr;
 	}
 
@@ -147,7 +149,7 @@ namespace KismetAIDiagnosticsInternal
 		auto Out = MakeShared<FJsonObject>();
 		if (!Input.IsValid() || Depth > 8) return Out;
 		static const TSet<FString> Ids = {TEXT("run_id"), TEXT("client_run_id"), TEXT("turn_id"), TEXT("call_id"), TEXT("request_id"), TEXT("attempt_id"), TEXT("message_id"), TEXT("uuid"), TEXT("summary_request_id"), TEXT("replaces")};
-		static const TSet<FString> Numbers = {TEXT("schema"), TEXT("attempt"), TEXT("idx"), TEXT("call_index"), TEXT("call_count"), TEXT("duration_ms"), TEXT("http_status"), TEXT("input_tokens"), TEXT("output_tokens"), TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cache_read_input_tokens"), TEXT("cache_creation_input_tokens"), TEXT("total_tokens"), TEXT("reasoning_tokens"), TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("steps"), TEXT("tokens"), TEXT("result_bytes"), TEXT("compile_error_count"), TEXT("messages_before"), TEXT("messages_after"), TEXT("dropped_groups"), TEXT("dropped_tool_calls"), TEXT("retained_user_messages"), TEXT("estimated_tokens_after"), TEXT("tokens_before"), TEXT("tokens_after"), TEXT("effective_limit"), TEXT("context_window"), TEXT("output_reserve"), TEXT("last_reported_input_tokens"), TEXT("elapsed_seconds"), TEXT("model_requests"), TEXT("transport_requests"), TEXT("tool_calls"), TEXT("output_bytes"), TEXT("estimated_spend_usd"), TEXT("last_failed_model_http_status"), TEXT("transcript_messages"), TEXT("cost_usd"), TEXT("attempt_count")};
+		static const TSet<FString> Numbers = {TEXT("schema"), TEXT("attempt"), TEXT("idx"), TEXT("call_index"), TEXT("call_count"), TEXT("duration_ms"), TEXT("http_status"), TEXT("input_tokens"), TEXT("output_tokens"), TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cache_read_input_tokens"), TEXT("cache_creation_input_tokens"), TEXT("total_tokens"), TEXT("reasoning_tokens"), TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("steps"), TEXT("tokens"), TEXT("result_bytes"), TEXT("compile_error_count"), TEXT("messages_before"), TEXT("messages_after"), TEXT("dropped_groups"), TEXT("dropped_tool_calls"), TEXT("retained_user_messages"), TEXT("estimated_tokens_after"), TEXT("tokens_before"), TEXT("tokens_after"), TEXT("effective_limit"), TEXT("context_window"), TEXT("output_reserve"), TEXT("last_reported_input_tokens"), TEXT("elapsed_seconds"), TEXT("model_requests"), TEXT("transport_requests"), TEXT("tool_calls"), TEXT("output_bytes"), TEXT("estimated_spend_usd"), TEXT("last_failed_model_http_status"), TEXT("transcript_messages"), TEXT("cost_usd"), TEXT("attempt_count"), TEXT("changed_asset_count")};
 		static const TSet<FString> Bools = {TEXT("journal_committed"), TEXT("success"), TEXT("will_retry"), TEXT("usage_complete"), TEXT("output_complete"), TEXT("is_mutation"), TEXT("attempted"), TEXT("handler_not_started"), TEXT("cancel_requested_while_running"), TEXT("applied_in_memory"), TEXT("package_was_dirty_before"), TEXT("save_included_preexisting_changes"), TEXT("retry_safe"), TEXT("persistence_complete"), TEXT("summarized")};
 		static const TSet<FString> Objects = {TEXT("payload"), TEXT("mutation_outcome"), TEXT("run_budget"), TEXT("usage"), TEXT("result"), TEXT("estimate"), TEXT("summary"), TEXT("projection"), TEXT("completion_summary")};
 		static const TSet<FString> Timestamps = {TEXT("started_at"), TEXT("ended_at"), TEXT("created_at")};
@@ -167,7 +169,12 @@ namespace KismetAIDiagnosticsInternal
 				if (Timestamps.Contains(Key) && Timestamp(Text, Canonical)) Out->SetStringField(Key, Canonical);
 				else if (Key == TEXT("model") && ModelIdentifier(Text)) Out->SetStringField(Key, Text);
 				else if (Key == TEXT("plugin_version") && PluginVersion(Text)) Out->SetStringField(Key, Text);
-				else if (const TSet<FString>* Closed = ClosedLabel(Key)) { if (Closed->Contains(Text)) Out->SetStringField(Key, Text); }
+				// TSet<FString> matches case-insensitively; a closed label must match exactly.
+				else if (const TSet<FString>* Closed = ClosedLabel(Key))
+				{
+					const FString* Known = Closed->Find(Text);
+					if (Known && Known->Equals(Text, ESearchCase::CaseSensitive)) Out->SetStringField(Key, Text);
+				}
 				else if ((Ids.Contains(Key) && Identity(Text)) || AllowsLabel(Key, Text)
 					|| ((Key == TEXT("tool") || Key == TEXT("tool_name")) && FKismetAIToolRegistry::Find(Text))) Out->SetStringField(Key, Text);
 			}
