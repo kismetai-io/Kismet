@@ -567,10 +567,9 @@ bool FModelCatalog_VendorReasoning::RunTest(const FString& Parameters)
 		&& (*Thinking)->GetStringField(TEXT("type")) == TEXT("adaptive"));
 	TestTrue(TEXT("M3.1 Flash: effort sent"), Body->HasField(TEXT("output_config")));
 
-	for (const TCHAR* Id : { TEXT("gemini-4-argon"), TEXT("gemini-3.8-flash") })
-	{
-		TestEqual(FString(Id) + TEXT(": max output"), Catalog.FindOrDefaults(Id).MaxOutputTokens, 65536);
-	}
+	// Google's model list (outputTokenLimit), checked 2026-12-13 with scripts/check_models.py.
+	TestEqual(TEXT("gemini-4-argon: max output"), Catalog.FindOrDefaults(TEXT("gemini-4-argon")).MaxOutputTokens, 32768);
+	TestEqual(TEXT("gemini-3.8-flash: max output"), Catalog.FindOrDefaults(TEXT("gemini-3.8-flash")).MaxOutputTokens, 65536);
 	for (const TCHAR* Id : { TEXT("deepseek-v4-pro"), TEXT("deepseek-flash"), TEXT("glm-5.4"), TEXT("glm-5.3"), TEXT("glm-5.3-flash"),
 		TEXT("kimi-k3.1-pro"), TEXT("MiniMax-M3"), TEXT("MiniMax-M3.1-Flash") })
 	{
