@@ -36,7 +36,7 @@ def download_page(version=VERSION, archives=ARCHIVES, links=None):
 
 
 def installer_path(engine, platform):
-    return f'{API}?format=text&channel=stable&engine={engine}&platform={platform}'
+    return f'{API}?format=text&channel=stable&engine={engine}&platform={platform}&client=release-verifier'
 
 
 def responses():
