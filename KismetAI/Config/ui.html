@@ -8825,6 +8825,7 @@ function showNudge(which) {
 	}
 
 	if (which === 'email') {
+		nudgeMarketingReport('shown');
 		setIcon('mail');
 		title.textContent = 'Get Kismet updates by email?';
 		text.textContent = 'New features and tips. No spam.';
@@ -8887,18 +8888,35 @@ function nudgeNotNow() {
 	if (key && key !== 'email') {
 		nudgeSet(key, new Date(Date.now() + NUDGE_SNOOZE_DAYS * 86400000).toISOString());
 	}
+	if (nudgeCurrent === 'email') nudgeMarketingReport('not_now');
 	hideNudge();
 }
+
+var nudgeMarketingAnswerPending = false;
 
 function nudgeMarketing(action) {
 	// Hide at once and record in the background. If the request fails the
 	// server still has no decision, so the card can return in a later session.
 	hideNudge();
 	var k = window.ue && window.ue.kismetai;
-	if (k && k.setmarketingpreference) k.setmarketingpreference(action);
+	if (k && k.setmarketingpreference) {
+		nudgeMarketingAnswerPending = true;
+		k.setmarketingpreference(action);
+	}
+}
+
+// Reports that the email card was shown or closed with ×, so the account's
+// reports can tell "never shown" from "closed" from "declined". Changes no
+// consent; best effort, and older servers simply refuse it.
+function nudgeMarketingReport(report) {
+	var k = window.ue && window.ue.kismetai;
+	if (k && k.setmarketingpreference) k.setmarketingpreference(report);
 }
 
 window.onMarketingPreferenceResult = function(ok) {
+	// Results arrive for reports too; only a failed answer is worth a warning.
+	if (!nudgeMarketingAnswerPending) return;
+	nudgeMarketingAnswerPending = false;
 	if (!ok) console.warn('Kismet: could not record the email preference; it will be offered again later.');
 };
 
