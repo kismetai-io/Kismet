@@ -12,6 +12,7 @@ from release_gate import ENGINES, PLATFORMS, archive_key, validate_version
 
 
 INSTALLER_PATH = '/api/v1/releases/latest'
+VERIFIER_CLIENT = 'release-verifier'
 # The download page may link through this first-party route, which redirects
 # to the archive. Such links are checked by resolving the redirect.
 DOWNLOAD_ROUTE = '/api/v1/download?'
@@ -167,7 +168,10 @@ def verify_release(version, archives, fetch, resolve=None):
     verify_json_manifest(fetch(INSTALLER_PATH), version, archives)
     verify_download_page(fetch('/download'), version, archives, resolve)
     for (engine, platform), archive in archives.items():
-        query = urlencode({'format': 'text', 'channel': 'stable', 'engine': engine, 'platform': platform})
+        # client=release-verifier gets the same answer but is never counted as
+        # installer activity in the site's acquisition analytics.
+        query = urlencode({'format': 'text', 'channel': 'stable', 'engine': engine, 'platform': platform,
+                           'client': VERIFIER_CLIENT})
         lines = fetch(f'{INSTALLER_PATH}?{query}').splitlines()
         if len(lines) != 4:
             raise ValueError(f'Text installer manifest {engine} {platform}: expected four lines, got {len(lines)}')
