@@ -506,7 +506,11 @@ bool KismetAIAuth::IsMarketingPromptDismissed()
 
 void KismetAIAuth::SetMarketingPreference(const FString& Action, FConsentCallback OnComplete)
 {
-	if (Action != TEXT("opt_in") && Action != TEXT("opt_out") && Action != TEXT("dismiss"))
+	// "shown" and "not_now" only report the card (displayed, closed with x);
+	// they change no consent and leave the local mirror alone.
+	const bool bPreference = Action == TEXT("opt_in") || Action == TEXT("opt_out") || Action == TEXT("dismiss");
+	const bool bReport = Action == TEXT("shown") || Action == TEXT("not_now");
+	if (!bPreference && !bReport)
 	{
 		OnComplete(false);
 		return;
@@ -535,19 +539,19 @@ void KismetAIAuth::SetMarketingPreference(const FString& Action, FConsentCallbac
 	ApplyVercelBypass(Req);
 
 	Req->OnProcessRequestComplete().BindLambda(
-		[OnComplete = MoveTemp(OnComplete), Action](FHttpRequestPtr, FHttpResponsePtr Resp, bool bNetOk)
+		[OnComplete = MoveTemp(OnComplete), Action, bPreference](FHttpRequestPtr, FHttpResponsePtr Resp, bool bNetOk)
 		{
 			const int32 HttpCode = (bNetOk && Resp.IsValid()) ? Resp->GetResponseCode() : 0;
 			const bool bSuccess = (HttpCode >= 200 && HttpCode < 300);
-			if (bSuccess)
+			if (bSuccess && bPreference)
 			{
 				// Every action settles the prompt; only opt_in grants consent.
 				UpdateMarketingState(Action == TEXT("opt_in"), true);
 			}
-			else
+			else if (!bSuccess)
 			{
 				UE_LOG(LogKismetAIAuth, Warning,
-					TEXT("SetMarketingPreference: failed (net_ok=%d http=%d)"), bNetOk ? 1 : 0, HttpCode);
+					TEXT("SetMarketingPreference: %s failed (net_ok=%d http=%d)"), *Action, bNetOk ? 1 : 0, HttpCode);
 			}
 			RunOnGameThread([OnComplete, bSuccess]() { OnComplete(bSuccess); });
 		});

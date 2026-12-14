@@ -98,10 +98,13 @@ namespace KismetAIAuth
 	KISMETAIRUNTIME_API bool IsMarketingPromptDismissed();
 
 	// POST /auth/plugin/marketing with {"action": Action}, where Action is
-	// "opt_in", "opt_out" or "dismiss". Requires a local session bearer.
-	// OnComplete(true) on a 2xx, after updating the local mirror; otherwise
-	// OnComplete(false). An unknown action fails without an HTTP call.
-	// Fires on the game thread.
+	// "opt_in", "opt_out" or "dismiss" (a preference), or "shown" or
+	// "not_now" (a report that the card was displayed or closed with x, which
+	// changes no consent). Requires a local session bearer. OnComplete(true)
+	// on a 2xx, after updating the local mirror for a preference; otherwise
+	// OnComplete(false). Servers before the report actions answer 400 to
+	// them. An unknown action fails without an HTTP call. Fires on the game
+	// thread.
 	KISMETAIRUNTIME_API void SetMarketingPreference(const FString& Action, FConsentCallback OnComplete);
 
 	// Result of POST /auth/plugin/start.
