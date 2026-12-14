@@ -2027,6 +2027,9 @@ body.chat-empty #account-hint.visible { display: block; }
 }
 body.chat-empty #key-hint.visible { display: block; }
 #key-hint a { color: var(--ue-primary-soft); cursor: pointer; text-decoration: underline; margin-left: 6px; }
+/* The pre-run provider check refused the selection (rejected key, no credit,
+   unknown model, local server down). */
+#key-hint.check-blocked #key-hint-text { color: var(--ue-warning); }
 #account-hint a { color: var(--ue-primary-soft); cursor: pointer; text-decoration: underline; margin-left: 6px; }
 #account-hint a.dim { color: var(--ue-dim); }
 #login-prompt .login-optional { color: var(--ue-dim); font-size: 12px; margin-top: -8px; }
@@ -3079,7 +3082,7 @@ body.chat-empty #key-hint.visible { display: block; }
 			</div>
 		</div>
 	</div>
-	<div id="key-hint"><span id="key-hint-text"></span><a onclick="openApiKeysFor(keyHintProviderId)">Connect</a></div>
+	<div id="key-hint"><span id="key-hint-text"></span><a id="key-hint-link" onclick="keyHintAction()">Connect</a></div>
 	<div id="account-hint">Sign in to send bug reports from the editor.<a onclick="requestAccountLogin()">Sign in</a><a class="dim" onclick="dismissAccountHint()">Not now</a></div>
 	<div id="input-disclaimer">Kismet can make mistakes. Check the results.</div>
 </div>
@@ -5528,7 +5531,7 @@ function isKeyOrAuthError(data) {
 	const code = String(data.code || data.error_code || '').toLowerCase();
 	const msg = String(data.message || '').toLowerCase();
 	const http = data.http_status;
-	if (code === 'no_api_key' || code === 'authentication_error' ||
+	if (code === 'no_api_key' || code === 'authentication_error' || code === 'provider_key_rejected' ||
 		code === 'invalid_api_key' || code === 'permission_error') return true;
 	if (http === 401 || http === 403) return true;
 	return /api key|incorrect api key|invalid x-api-key|unauthor/i.test(msg);
@@ -5604,6 +5607,15 @@ function addErrorMessage(data) {
 			actionBtn.textContent = 'Open API keys';
 			actionBtn.onclick = function() {
 				if (window.ue && window.ue.kismetai && window.ue.kismetai.opensettings) window.ue.kismetai.opensettings();
+			};
+		} else if (codeLabel === 'model_unavailable') {
+			actionBtn.textContent = 'Choose a model';
+			actionBtn.onclick = function() { openModelPopover(); };
+		} else if (data.action_url && data.action_label) {
+			// Pre-run check: where to add credit.
+			actionBtn.textContent = data.action_label;
+			actionBtn.onclick = function() {
+				if (window.ue && window.ue.kismetai && window.ue.kismetai.openinbrowser) window.ue.kismetai.openinbrowser(data.action_url);
 			};
 		} else {
 			actionBtn.textContent = 'Try again';
@@ -9565,15 +9577,58 @@ function activeProviderId() {
 	return row ? row.provider : '';
 }
 
+// The pre-run provider check of the selected model when it refuses a run
+// ({status:'blocked', code, message, action_url, action_label}), else null.
+function blockedProviderCheck(id) {
+	var p = providerStatus[id];
+	return (p && p.check && p.check.status === 'blocked') ? p.check : null;
+}
+
 function updateKeyHint() {
 	var id = activeProviderId();
-	keyHintProviderId = providerNeedsKey(id) ? id : '';
+	var check = providerNeedsKey(id) ? null : blockedProviderCheck(id);
+	keyHintProviderId = (providerNeedsKey(id) || check) ? id : '';
 	var hint = document.getElementById('key-hint');
 	var text = document.getElementById('key-hint-text');
-	if (text) text.textContent = keyHintProviderId ? 'Connect ' + sectionTitle(keyHintProviderId) + ' to start.' : '';
-	if (hint) hint.classList.toggle('visible', !!keyHintProviderId);
+	var link = document.getElementById('key-hint-link');
+	if (text) {
+		text.textContent = check ? check.message
+			: keyHintProviderId ? 'Connect ' + sectionTitle(keyHintProviderId) + ' to start.' : '';
+	}
+	if (link) {
+		link.textContent = !check ? 'Connect'
+			: check.code === 'provider_key_rejected' ? 'Open API keys'
+			: check.code === 'model_unavailable' ? 'Choose a model'
+			: (check.action_url && check.action_label) ? check.action_label
+			: '';
+		link.style.display = link.textContent ? '' : 'none';
+	}
+	if (hint) {
+		hint.classList.toggle('visible', !!keyHintProviderId);
+		hint.classList.toggle('check-blocked', !!check);
+	}
 	updateSessionFooter();
 }
+
+function keyHintAction() {
+	var check = blockedProviderCheck(keyHintProviderId);
+	if (check && check.code === 'model_unavailable') { openModelPopover(); return; }
+	if (check && check.code !== 'provider_key_rejected' && check.action_url) {
+		if (window.ue && window.ue.kismetai && window.ue.kismetai.openinbrowser) window.ue.kismetai.openinbrowser(check.action_url);
+		return;
+	}
+	openApiKeysFor(keyHintProviderId);
+}
+
+// A pre-run provider check answered in the background: refresh the hint.
+window.onProviderCheck = function(data) {
+	refreshProviderStatus();
+};
+
+// A check that does not refuse the run but is worth knowing (rate limited).
+window.onProviderNotice = function(data) {
+	if (data && data.message) addStatusMessage(data.message);
+};
 
 function openApiKeysFor(providerId) {
 	closeModelPopover();

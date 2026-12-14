@@ -45,6 +45,8 @@ struct FKismetAIExternalRunTestAccess
 	static FKismetAIAgentConfig& Config(FKismetAIModule& M) { return M.AgentConfig; }
 	static void LoadSettings(FKismetAIModule& M) { M.LoadSettings(); }
 	static void SetFactory(FKismetAIModule& M, FFactory F) { M.AgentFactoryForTests = MoveTemp(F); }
+	using FProviderCheck = TFunction<TOptional<FKismetAIProviderCheckResult>(const FKismetAIAgentConfig&)>;
+	static void SetProviderCheck(FKismetAIModule& M, FProviderCheck F) { M.ProviderCheckForTests = MoveTemp(F); }
 	static FKismetAISessionController& Session(FKismetAIModule& M) { return *M.Session; }
 	static FKismetAIExternalRunRegistry& Registry(FKismetAIModule& M) { return *M.ExternalRuns; }
 	static bool Run(FKismetAIModule& M, const FHttpServerRequest& R, const FHttpResultCallback& C) { return M.HandleAgentRun(R, C); }

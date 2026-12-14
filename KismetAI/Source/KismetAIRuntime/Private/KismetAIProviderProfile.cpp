@@ -198,6 +198,15 @@ bool FKismetAIProviderRegistry::LoadFromJson(const FString& Json, FString& OutEr
 			OutError = FString::Printf(TEXT("provider '%s': models_url and a known models_format go together"), *P.Id);
 			return false;
 		}
+		Obj.TryGetStringField(TEXT("balance_url"), P.BalanceUrl);
+		Obj.TryGetStringField(TEXT("balance_format"), P.BalanceFormat);
+		Obj.TryGetStringField(TEXT("billing_url"), P.BillingUrl);
+		static const TSet<FString> BalanceFormats = { TEXT(""), TEXT("deepseek"), TEXT("moonshot"), TEXT("openrouter_key") };
+		if (!BalanceFormats.Contains(P.BalanceFormat) || P.BalanceUrl.IsEmpty() != P.BalanceFormat.IsEmpty())
+		{
+			OutError = FString::Printf(TEXT("provider '%s': balance_url and a known balance_format go together"), *P.Id);
+			return false;
+		}
 		if (!P.ModelsAuth.IsEmpty() && P.ModelsAuth != TEXT("x-goog-api-key"))
 		{
 			OutError = FString::Printf(TEXT("provider '%s': unknown models_auth '%s'"), *P.Id, *P.ModelsAuth);
