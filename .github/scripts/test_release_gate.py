@@ -134,6 +134,12 @@ class DraftLifecycleTests(unittest.TestCase):
         calls = self.run_draft()
         self.assertEqual([c[1] for c in calls if c[1] != 'GET'], ['POST'])
 
+    def test_draft_body_cannot_be_promoted_as_release_notes(self):
+        from release_gate import check_release_notes
+        body = next(c[2]['body'] for c in self.run_draft() if c[1] == 'POST')
+        with self.assertRaisesRegex(ValueError, 'release-candidate checklist'):
+            check_release_notes(body)
+
     def test_draft_from_another_commit_is_frozen(self):
         with self.assertRaisesRegex(ValueError, 'frozen'):
             self.run_draft({'tag_name': 'v1.2.3', 'draft': True, 'id': 42, 'target_commitish': 'b' * 40, 'assets': []})
@@ -168,16 +174,22 @@ class DraftLifecycleTests(unittest.TestCase):
 class PublishedReceiptTests(unittest.TestCase):
     setUp = ReleaseGateTests.setUp
 
-    def validate(self, draft=False, prerelease=False, tag='v1.2.3', commit='a' * 40, publisher_commit='a' * 40):
+    def validate(self, draft=False, prerelease=False, tag='v1.2.3', commit='a' * 40, publisher_commit='a' * 40,
+                 notes='Fixes the update card layout.'):
         import json
         from unittest.mock import patch
         from release_gate import validate_published
         receipt = inventory(self.root, '1.2.3', 'a' * 40)
         (self.root / 'release-receipt.json').write_text(json.dumps(receipt))
         event = self.root / 'event.json'
-        event.write_text(json.dumps({'release': {'draft': draft, 'prerelease': prerelease, 'tag_name': tag}}))
+        event.write_text(json.dumps({'release': {'id': 42, 'draft': draft, 'prerelease': prerelease, 'tag_name': tag,
+                                                 'body': 'Stale event body'}}))
+        def api(path, method='GET', data=None):
+            if path == 'repos/owner/repo/releases/42':
+                return {'body': notes}
+            return {'sha': commit}
         with patch.dict('os.environ', {'GITHUB_EVENT_PATH': str(event), 'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': publisher_commit}), \
-             patch('release_gate.github', return_value={'sha': commit}):
+             patch('release_gate.github', side_effect=api):
             return validate_published(self.root)
 
     def test_publisher_commit_must_match_receipt(self):
@@ -195,6 +207,26 @@ class PublishedReceiptTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 self.validate(**args)
 
+    def test_candidate_checklist_notes_are_refused(self):
+        checklist = ('Release candidate for `' + 'a' * 40 + '`.\n\n'
+                     'Windows and Mac, UE 5.6–5.9: all builds and automation suites passed.\n\n'
+                     '**Smoke testing:** download the packages below and record your findings before publishing. '
+                     'Publishing promotes these exact packages to the download service and release catalogue. '
+                     'Evals and backend deployment are not part of this gate.\n\n'
+                     'This candidate is frozen to its source commit. Later merges do not replace it; '
+                     'new packages require a version bump.')
+        edited_header = 'Kismet 1.2.3\n\n- Faster graph layout\n\n' + checklist.split('\n\n', 2)[2]
+        for notes in (checklist, '  ' + checklist.upper(), edited_header, 'Release candidate build', '', '  \n', None):
+            with self.subTest(notes=notes), self.assertRaisesRegex(ValueError, 'user-facing notes'):
+                self.validate(notes=notes)
+
+    def test_user_facing_notes_are_accepted(self):
+        for notes in ('Fixes the update card layout.',
+                      '## What changed\n\n- Smoke testing found nothing new; this release fixes the installer.',
+                      'Kismet 1.2.3 follows the 1.2.2 release candidate feedback.'):
+            with self.subTest(notes=notes):
+                self.assertEqual(self.validate(notes=notes)['commit'], 'a' * 40)
+
 
 class PromotionSafetyTests(unittest.TestCase):
     setUp = ReleaseGateTests.setUp
@@ -208,7 +240,7 @@ class PromotionSafetyTests(unittest.TestCase):
         from release_gate import publish
         receipt = inventory(self.root, '1.2.3', 'a' * 40)
         event = self.root / 'event.json'
-        event.write_text(json.dumps({'release': {'body': 'Smoke-tested release notes'}}))
+        event.write_text(json.dumps({'release': {'id': 42, 'body': 'Stale event body'}}))
 
         def get_object(*, Bucket, Key):
             payload = (self.root / Key.rsplit('/', 1)[-1]).read_bytes()
@@ -225,7 +257,9 @@ class PromotionSafetyTests(unittest.TestCase):
         with patch.dict('sys.modules', {'boto3': boto, 'psycopg': database}), \
              patch.dict('os.environ', {'RELEASES_BASE_URL': 'https://example.invalid',
                                        'R2_ENDPOINT_URL': 'https://example.invalid', 'R2_BUCKET': 'test',
-                                       'RELEASE_DATABASE_URL': 'test', 'GITHUB_EVENT_PATH': str(event)}), \
+                                       'RELEASE_DATABASE_URL': 'test', 'GITHUB_EVENT_PATH': str(event),
+                                       'GITHUB_REPOSITORY': 'owner/repo'}), \
+             patch('release_gate.github', return_value={'body': 'Smoke-tested release notes'}), \
              patch('release_gate.validate_published', return_value=receipt):
             publish(self.root)
         inserts = [call.args for call in cursor.execute.call_args_list if call.args[0].startswith('INSERT')]
@@ -241,7 +275,10 @@ class PromotionSafetyTests(unittest.TestCase):
         from unittest.mock import MagicMock, patch
         from botocore.response import StreamingBody
         from release_gate import publish
+        import json
         receipt = inventory(self.root, '1.2.3', 'a' * 40)
+        event = self.root / 'event.json'
+        event.write_text(json.dumps({'release': {'id': 42}}))
         payload = b'corrupt upload'
         s3 = MagicMock()
         s3.get_object.return_value = {'Body': StreamingBody(io.BytesIO(payload), len(payload))}
@@ -251,11 +288,36 @@ class PromotionSafetyTests(unittest.TestCase):
         database.connect = MagicMock()
         with patch.dict('sys.modules', {'boto3': boto, 'psycopg': database}), \
              patch.dict('os.environ', {'RELEASES_BASE_URL': 'https://example.invalid',
-                                       'R2_ENDPOINT_URL': 'https://example.invalid', 'R2_BUCKET': 'test'}), \
+                                       'R2_ENDPOINT_URL': 'https://example.invalid', 'R2_BUCKET': 'test',
+                                       'GITHUB_EVENT_PATH': str(event), 'GITHUB_REPOSITORY': 'owner/repo'}), \
+             patch('release_gate.github', return_value={'body': 'Smoke-tested release notes'}), \
              patch('release_gate.validate_published', return_value=receipt):
             with self.assertRaisesRegex(ValueError, 'Uploaded object differs'):
                 publish(self.root)
             database.connect.assert_not_called()
+
+    def test_checklist_notes_stop_promotion_before_any_upload(self):
+        import json
+        import types
+        from unittest.mock import MagicMock, patch
+        from release_gate import publish
+        receipt = inventory(self.root, '1.2.3', 'a' * 40)
+        event = self.root / 'event.json'
+        event.write_text(json.dumps({'release': {'id': 42, 'body': 'Fixes the update card layout.'}}))
+        boto = types.ModuleType('boto3')
+        boto.client = MagicMock()
+        database = types.ModuleType('psycopg')
+        database.connect = MagicMock()
+        with patch.dict('sys.modules', {'boto3': boto, 'psycopg': database}), \
+             patch.dict('os.environ', {'RELEASES_BASE_URL': 'https://example.invalid',
+                                       'R2_ENDPOINT_URL': 'https://example.invalid', 'R2_BUCKET': 'test',
+                                       'GITHUB_EVENT_PATH': str(event), 'GITHUB_REPOSITORY': 'owner/repo'}), \
+             patch('release_gate.github', return_value={'body': 'Release candidate for `' + 'a' * 40 + '`.'}), \
+             patch('release_gate.validate_published', return_value=receipt):
+            with self.assertRaisesRegex(ValueError, 'release-candidate checklist'):
+                publish(self.root)
+        boto.client.assert_not_called()
+        database.connect.assert_not_called()
 
 
 if __name__ == '__main__':
