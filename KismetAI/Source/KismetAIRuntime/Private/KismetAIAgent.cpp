@@ -4095,6 +4095,11 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		P.ClientRunId = TelemetryRunId;
 		P.StartedAt = TelemetryRunStartedAt;
 		P.Model = Config.Model;
+		P.ModelIdSource = Config.ModelIdSource;
+		if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("KismetAI")))
+		{
+			P.PluginVersion = Plugin->GetDescriptor().VersionName;
+		}
 		P.SessionId = CurrentSessionId;
 		P.InitialPrompt = UserMessage;
 		P.ProjectName = FApp::GetProjectName();
