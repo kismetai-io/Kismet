@@ -18,7 +18,7 @@ namespace KismetAIProviderCheckTest
 	using KismetAIFixtureTransport::FFixtureHttpFetcher;
 	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 
-	const FKismetAIProviderProfile& Profile(const TCHAR* Id)
+	const FKismetAIProviderProfile& CheckedProfile(const TCHAR* Id)
 	{
 		const FKismetAIProviderProfile* Found = FKismetAIProviderRegistry::Get().Find(Id);
 		check(Found);
@@ -30,7 +30,7 @@ namespace KismetAIProviderCheckTest
 		FKismetAIAgentConfig Config;
 		Config.ProviderId = ProviderId;
 		Config.Model = Model;
-		const FKismetAIProviderProfile& P = Profile(ProviderId);
+		const FKismetAIProviderProfile& P = CheckedProfile(ProviderId);
 		if (!P.KeySlot.IsEmpty())
 		{
 			KismetAIProviders::SetApiKey(Config, P.KeySlot, TEXT("sk-test-key"));
@@ -45,11 +45,11 @@ namespace KismetAIProviderCheckTest
 
 	FKismetAIProviderCheckResult Check(const TCHAR* ProviderId, const TCHAR* Model, FFixtureHttpFetcher& Fetcher)
 	{
-		return KismetAIProviderCheck::Run(ConfigFor(ProviderId, Model), Profile(ProviderId), Fetcher);
+		return KismetAIProviderCheck::Run(ConfigFor(ProviderId, Model), CheckedProfile(ProviderId), Fetcher);
 	}
 
 	const TCHAR* OpenAIList = TEXT(R"({"object":"list","data":[{"id":"gpt-6.1-sol","created":1760000000},{"id":"gpt-6.2-astra","created":1765000000}]})");
-	const TCHAR* AnthropicList = TEXT(R"({"data":[{"id":"claude-opus-5-5-20261101","display_name":"Claude Opus 5.5","created_at":"2026-11-01T00:00:00Z"}]})");
+	const TCHAR* AnthropicModelsBody = TEXT(R"({"data":[{"id":"claude-opus-5-5-20261101","display_name":"Claude Opus 5.5","created_at":"2026-11-01T00:00:00Z"}]})");
 	const TCHAR* DeepSeekList = TEXT(R"({"object":"list","data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"}]})");
 	const TCHAR* OllamaList = TEXT(R"({"models":[{"name":"qwen3:latest","model":"qwen3:latest"},{"name":"gemma2:2b","model":"gemma2:2b"}]})");
 }
@@ -70,7 +70,7 @@ bool FProviderCheck_HttpStatuses::RunTest(const FString& Parameters)
 		TestEqual(TEXT("401 code"), R.Code(), FString(TEXT("provider_key_rejected")));
 		TestEqual(TEXT("401 message names the provider and the next step"), R.Message,
 			FString(TEXT("OpenAI rejected the API key (HTTP 401). Check the key in Settings, or create a new one.")));
-		TestEqual(TEXT("401 links the key page"), R.ActionUrl, Profile(TEXT("openai")).KeyUrl);
+		TestEqual(TEXT("401 links the key page"), R.ActionUrl, CheckedProfile(TEXT("openai")).KeyUrl);
 		TestEqual(TEXT("the key is sent with the list request"), Fetcher.Requests.Num(), 1);
 	}
 	{
@@ -85,7 +85,7 @@ bool FProviderCheck_HttpStatuses::RunTest(const FString& Parameters)
 		TestEqual(TEXT("402 code"), R.Code(), FString(TEXT("provider_no_credit")));
 		TestTrue(TEXT("no credit refuses the run"), R.Blocks());
 		TestEqual(TEXT("402 message"), R.Message, FString(TEXT("Your OpenAI account has no credit left. Add credit, then send your message again.")));
-		TestEqual(TEXT("402 links the billing page"), R.ActionUrl, Profile(TEXT("openai")).BillingUrl);
+		TestEqual(TEXT("402 links the billing page"), R.ActionUrl, CheckedProfile(TEXT("openai")).BillingUrl);
 		TestEqual(TEXT("402 button"), R.ActionLabel, FString(TEXT("Open OpenAI billing")));
 	}
 	{
@@ -118,9 +118,9 @@ bool FProviderCheck_HttpStatuses::RunTest(const FString& Parameters)
 		NoKey.ProviderId = TEXT("openai");
 		NoKey.Model = TEXT("gpt-6.1-sol");
 		NoKey.ProviderKeys.Reset();
-		if (!KismetAIProviders::HasUsableKey(NoKey, Profile(TEXT("openai"))))
+		if (!KismetAIProviders::HasUsableKey(NoKey, CheckedProfile(TEXT("openai"))))
 		{
-			const FKismetAIProviderCheckResult R = KismetAIProviderCheck::Run(NoKey, Profile(TEXT("openai")), Fetcher);
+			const FKismetAIProviderCheckResult R = KismetAIProviderCheck::Run(NoKey, CheckedProfile(TEXT("openai")), Fetcher);
 			TestTrue(TEXT("no key: unchecked"), R.Status == EKismetAIProviderCheckStatus::Unchecked);
 			TestEqual(TEXT("no key: no request"), Fetcher.Requests.Num(), 0);
 		}
@@ -148,7 +148,7 @@ bool FProviderCheck_ModelListed::RunTest(const FString& Parameters)
 	{
 		// Anthropic lists dated snapshots; the alias resolves to one of them.
 		FFixtureHttpFetcher Fetcher;
-		Fetcher.On(TEXT("https://api.anthropic.com/v1/models?limit=1000"), 200, AnthropicList);
+		Fetcher.On(TEXT("https://api.anthropic.com/v1/models?limit=1000"), 200, AnthropicModelsBody);
 		TestFalse(TEXT("an alias of a listed snapshot passes"), Check(TEXT("anthropic"), TEXT("claude-opus-5-5"), Fetcher).Blocks());
 	}
 	{
@@ -159,7 +159,7 @@ bool FProviderCheck_ModelListed::RunTest(const FString& Parameters)
 	}
 	{
 		// A plan's list is not trusted to name every model it serves.
-		const FKismetAIProviderProfile& Plan = Profile(TEXT("zai-coding"));
+		const FKismetAIProviderProfile& Plan = CheckedProfile(TEXT("zai-coding"));
 		FFixtureHttpFetcher Fetcher;
 		Fetcher.On(KismetAIModelsApi::ExpandUrl(Plan.ModelsUrl, Plan.BaseUrl), 200, TEXT(R"({"data":[{"id":"glm-5.3"}]})"));
 		TestFalse(TEXT("a plan's list does not refuse a model"), Check(TEXT("zai-coding"), TEXT("glm-9-unknown"), Fetcher).Blocks());
@@ -172,11 +172,11 @@ bool FProviderCheck_ModelListed::RunTest(const FString& Parameters)
 		M.Id = Id;
 		Live.Add(M);
 	}
-	TestTrue(TEXT("Ollama: a bare name is :latest"), KismetAIProviderCheck::IsListed(Live, TEXT("qwen3"), Profile(TEXT("ollama"))));
-	TestFalse(TEXT("Ollama: another tag is not pulled"), KismetAIProviderCheck::IsListed(Live, TEXT("qwen3:32b"), Profile(TEXT("ollama"))));
-	TestTrue(TEXT("OpenRouter: a :free variant of a listed id"), KismetAIProviderCheck::IsListed(Live, TEXT("deepseek/deepseek-v4:free"), Profile(TEXT("openrouter"))));
-	TestTrue(TEXT("case-insensitive"), KismetAIProviderCheck::IsListed(Live, TEXT("DeepSeek/DeepSeek-V4"), Profile(TEXT("openrouter"))));
-	TestFalse(TEXT("a prefix that is not a dated snapshot does not match"), KismetAIProviderCheck::IsListed(Live, TEXT("claude-opus"), Profile(TEXT("anthropic"))));
+	TestTrue(TEXT("Ollama: a bare name is :latest"), KismetAIProviderCheck::IsListed(Live, TEXT("qwen3"), CheckedProfile(TEXT("ollama"))));
+	TestFalse(TEXT("Ollama: another tag is not pulled"), KismetAIProviderCheck::IsListed(Live, TEXT("qwen3:32b"), CheckedProfile(TEXT("ollama"))));
+	TestTrue(TEXT("OpenRouter: a :free variant of a listed id"), KismetAIProviderCheck::IsListed(Live, TEXT("deepseek/deepseek-v4:free"), CheckedProfile(TEXT("openrouter"))));
+	TestTrue(TEXT("case-insensitive"), KismetAIProviderCheck::IsListed(Live, TEXT("DeepSeek/DeepSeek-V4"), CheckedProfile(TEXT("openrouter"))));
+	TestFalse(TEXT("a prefix that is not a dated snapshot does not match"), KismetAIProviderCheck::IsListed(Live, TEXT("claude-opus"), CheckedProfile(TEXT("anthropic"))));
 	return true;
 }
 
@@ -274,13 +274,13 @@ bool FProviderCheck_CacheAndTelemetry::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a check is cached"), Cached.IsSet() && Cached->Code() == TEXT("provider_key_rejected"));
 
 	FKismetAIAgentConfig NewKey = Config;
-	KismetAIProviders::SetApiKey(NewKey, Profile(TEXT("openai")).KeySlot, TEXT("sk-another-key"));
+	KismetAIProviders::SetApiKey(NewKey, CheckedProfile(TEXT("openai")).KeySlot, TEXT("sk-another-key"));
 	TestFalse(TEXT("a new key is a new cache entry"), Cache.Lookup(NewKey).IsSet());
 	FKismetAIAgentConfig NewModel = Config;
 	NewModel.Model = TEXT("gpt-6.2-astra");
 	TestFalse(TEXT("a new model is a new cache entry"), Cache.Lookup(NewModel).IsSet());
 	TestFalse(TEXT("the cache key never holds the key"),
-		KismetAIProviderCheck::CacheKey(Config, Profile(TEXT("openai"))).Contains(TEXT("sk-test-key")));
+		KismetAIProviderCheck::CacheKey(Config, CheckedProfile(TEXT("openai"))).Contains(TEXT("sk-test-key")));
 	Cache.Reset();
 	TestFalse(TEXT("reset clears"), Cache.Lookup(Config).IsSet());
 
