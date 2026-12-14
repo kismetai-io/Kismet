@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 
 struct FKismetAIAgentConfig;
+class FJsonObject;
 
 // Internals of KismetAITelemetry that need to be reachable from automation
 // tests without becoming part of the public plugin API. Tests in
@@ -40,6 +41,36 @@ namespace KismetAITelemetryInternal
 	// True the first time Key is claimed in this process. Backs the
 	// once-per-editor-session activation events.
 	bool ClaimOnce(const FString& Key);
+
+	// ─── Open-run ledger ──────────────────────────────────────────────────
+	// A run whose runs/start reached the backend stays 'running' there until
+	// runs/end arrives. That end is lost when the editor quits mid-run (the
+	// network is skipped during engine exit), crashes, or the request fails.
+	// Each such run keeps a small file, <client_run_id>.json, holding the
+	// owning process id and, once known, the runs/end body. The next editor
+	// start sends what was left: the recorded end, or 'abandoned' with
+	// stop_reason 'interrupted' at the file's last-touched time.
+
+	// KISMET_TELEMETRY_OPEN_RUNS_DIR, else <Project>/Saved/KismetAI/telemetry/open-runs.
+	FString OpenRunsDirectory();
+
+	// Records that ClientRunId's start was sent by process Pid.
+	void RecordOpenRun(const FString& ClientRunId, uint32 Pid);
+
+	// Marks the run as still active (moves its last-activity time to now).
+	void TouchOpenRun(const FString& ClientRunId);
+
+	// Stores the runs/end body for replay; false when the run has no record.
+	bool RecordOpenRunEnd(const FString& ClientRunId, const TSharedPtr<FJsonObject>& EndBody);
+
+	// After a runs/end POST: a 2xx or 4xx answer settles the run (the record is
+	// removed); no answer, 429 or 5xx keeps it for the next start.
+	void SettleOpenRun(const FString& ClientRunId, int32 HttpCode);
+
+	// The runs/end body to replay for the record at Path, or null when it is
+	// not this start's to send: owned by this process or by another live
+	// process (IsAlive), unreadable, or older than 7 days (then removed).
+	TSharedPtr<FJsonObject> ReplayBodyFor(const FString& Path, uint32 CurrentPid, TFunctionRef<bool(uint32)> IsAlive);
 
 	// Parametric sanitizer for diagnostic strings. Replaces:
 	//   - ProjectDir prefix              -> <ProjectDir>/
