@@ -8930,8 +8930,10 @@ FKismetAIModule::FExternalSubmit FKismetAIModule::SubmitExternalRun(const FHttpS
 	}
 
 	FString SetupError;
-	if (!KismetAIRunSetup::Prepare(RunConfig, SetupError))
+	FString SetupFailureCode;
+	if (!KismetAIRunSetup::Prepare(RunConfig, SetupError, &SetupFailureCode))
 	{
+		KismetAITelemetry::ReportRunBlocked(SetupFailureCode, TEXT("http"));
 		return Refuse(400, TEXT("run_setup_failed"), SetupError);
 	}
 
@@ -8941,6 +8943,7 @@ FKismetAIModule::FExternalSubmit FKismetAIModule::SubmitExternalRun(const FHttpS
 		const FKismetAIProviderProfile& Profile = KismetAIProviders::ResolveProfile(AgentConfig);
 		if (!KismetAIProviders::HasUsableKey(AgentConfig, Profile))
 		{
+			KismetAITelemetry::ReportRunBlocked(TEXT("missing_api_key"), TEXT("http"));
 			const FString EnvHint = Profile.KeyEnvVar.IsEmpty()
 				? FString()
 				: FString::Printf(TEXT(" (or set the %s environment variable)"), *Profile.KeyEnvVar);

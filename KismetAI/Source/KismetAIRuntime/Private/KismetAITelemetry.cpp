@@ -690,10 +690,11 @@ void KismetAITelemetry::ReportProviderConfigChange(const FKismetAIAgentConfig& B
 	}
 }
 
-void KismetAITelemetry::ReportRunBlocked(const FString& FailureCode)
+void KismetAITelemetry::ReportRunBlocked(const FString& FailureCode, const TCHAR* EntryPoint)
 {
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
 	Payload->SetStringField(TEXT("failure_code"), FailureCode);
+	Payload->SetStringField(TEXT("entry_point"), EntryPoint);
 	ReportEvent(TEXT("run_blocked"), Payload);
 }
 

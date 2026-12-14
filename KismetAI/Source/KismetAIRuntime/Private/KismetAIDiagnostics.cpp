@@ -90,6 +90,25 @@ namespace KismetAIDiagnosticsInternal
 		return true;
 	}
 
+	// A UE log category of this plugin (LogKismetAI*), as the log forwarder
+	// reports it on log_warning/log_error. Category names are code identifiers,
+	// never user text, and tell the noisy sources apart.
+	bool LogCategory(const FString& Value)
+	{
+		if (Value.Len() > 64 || !Value.StartsWith(TEXT("LogKismetAI"), ESearchCase::CaseSensitive)) return false;
+		for (const TCHAR Char : Value)
+		{
+			if (Char > 127 || !(FChar::IsAlnum(Char) || Char == '_')) return false;
+		}
+		return true;
+	}
+
+	// Where a refused run was asked for (run_blocked entry_point).
+	bool RunEntryPoint(const FString& Value)
+	{
+		return Value == TEXT("panel") || Value == TEXT("http");
+	}
+
 	// Labels with their own closed vocabulary (api_error), checked per key.
 	const TSet<FString>* ClosedLabel(const FString& Key)
 	{
@@ -173,6 +192,8 @@ namespace KismetAIDiagnosticsInternal
 				if (Timestamps.Contains(Key) && Timestamp(Text, Canonical)) Out->SetStringField(Key, Canonical);
 				else if (Key == TEXT("model") && ModelIdentifier(Text)) Out->SetStringField(Key, Text);
 				else if (Key == TEXT("plugin_version") && PluginVersion(Text)) Out->SetStringField(Key, Text);
+				else if (Key == TEXT("category") && LogCategory(Text)) Out->SetStringField(Key, Text);
+				else if (Key == TEXT("entry_point") && RunEntryPoint(Text)) Out->SetStringField(Key, Text);
 				else if (const TSet<FString>* Closed = ClosedLabel(Key)) { if (Closed->Contains(Text)) Out->SetStringField(Key, Text); }
 				else if ((Ids.Contains(Key) && Identity(Text)) || AllowsLabel(Key, Text)
 					|| ((Key == TEXT("tool") || Key == TEXT("tool_name")) && FKismetAIToolRegistry::Find(Text))) Out->SetStringField(Key, Text);
