@@ -172,6 +172,7 @@ bool FKismetAIModelCatalog::ParseEntry(const FJsonObject& Obj, const FKismetAIMo
 	Out.Provider.Empty();
 	Out.MaxOutputTokens = 0;
 	Out.bPatternOnly = false;
+	Out.RetiredOn.Empty();
 	Out.OpenRouterId.Empty();
 	Out.DerivedFrom.Empty();
 	Out.bRuntime = false;
@@ -214,6 +215,12 @@ bool FKismetAIModelCatalog::ParseEntry(const FJsonObject& Obj, const FKismetAIMo
 	if (Out.bPatternOnly && Out.bInPicker)
 	{
 		OutError = TEXT("pattern_only entry cannot be in the picker");
+		return false;
+	}
+	Obj.TryGetStringField(TEXT("retired"), Out.RetiredOn);
+	if (!Out.RetiredOn.IsEmpty() && (Out.bPatternOnly || Out.bInPicker || Obj.HasField(TEXT("openrouter_id"))))
+	{
+		OutError = TEXT("a retired entry is a real model outside the picker, with no openrouter_id");
 		return false;
 	}
 	Obj.TryGetNumberField(TEXT("context_window"), Out.ContextWindow);
@@ -643,7 +650,7 @@ FString FKismetAIModelCatalog::Resolve(const FString& AliasOrId) const
 	}
 	for (const FKismetAIModelEntry& Entry : Entries)
 	{
-		if (Entry.bPatternOnly)
+		if (Entry.bPatternOnly || !Entry.RetiredOn.IsEmpty())
 		{
 			continue;
 		}

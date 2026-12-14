@@ -56,6 +56,13 @@ test.describe('Enter', () => {
 		expect(await sentToModel(panel)).toEqual([]);
 	});
 
+	test('/provider with a server address as the model is refused before the bridge', async ({ panel }) => {
+		await panel.send('/provider lmstudio http://127.0.0.1:1234');
+		await expect(panel.page.locator('#chat')).toContainText('is a server address, not a model name');
+		expect(await panel.calls('setprovider')).toEqual([]);
+		expect(await sentToModel(panel)).toEqual([]);
+	});
+
 	test('an empty or blank composer sends nothing', async ({ panel }) => {
 		await panel.send('   ');
 		await panel.page.waitForTimeout(100);

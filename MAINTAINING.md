@@ -125,6 +125,23 @@ Model and provider data live in `KismetAI/Config/models.json` and
 `KismetAI.ModelCatalog` tests validate the file. A new entry is configuration,
 not proof that the provider works: run a real request before announcing it.
 
+Before each release, check the catalog against the providers' own model lists:
+
+```sh
+ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=... python3 scripts/check_models.py
+python3 scripts/check_models.py --plugin-cache   # or: the lists the plugin last fetched, no keys
+```
+
+It calls only the list-models endpoints, never prints or stores a key, and exits 1 when a
+picker model is missing from its provider's list, is marked for retirement, or claims more
+output tokens than the provider allows. Fix those before tagging. A provider without a key
+is reported as not checked. A list shows what one key can see: a model can still be refused
+for another account's tier or region, so a clean report does not replace a real request.
+
+When a provider stops listing a non-picker id, mark its entry `"retired": "<date>"` rather
+than deleting it: the entry keeps its capabilities for lookups, but the id no longer
+resolves, so a run with it is refused with a clear error instead of a provider 404.
+
 ## Issues and security reports
 
 - Reproduce a bug on a supported engine version before fixing it, and ask for
