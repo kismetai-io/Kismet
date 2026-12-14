@@ -95,7 +95,40 @@ bool FApiFailure_ModelUnavailable::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_ErrorInside200, "KismetAI.ApiFailure.ErrorInside200", KismetAIApiFailureTest::Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_GoogleErrorBody, "KismetAI.ApiFailure.GoogleErrorBody", KismetAIApiFailureTest::Flags)
+bool FApiFailure_GoogleErrorBody::RunTest(const FString& Parameters)
+{
+	// ClassifyAttempt logs every non-200 attempt at Error.
+	AddExpectedError(TEXT("LLM API returned status"), EAutomationExpectedErrorFlags::Contains, 0);
+	using namespace KismetAIApiFailureTest;
+
+	// Google's OpenAI-compatible endpoint wraps the error in an array and names
+	// it by "status", with the HTTP status as a numeric "code".
+	const FModelCallOutcome NotFound = Classify(
+		TEXT("[{\"error\":{\"code\":404,\"message\":\"models/gemini-x is not found for API version v1main, or is not supported for generateContent.\",\"status\":\"NOT_FOUND\"}}]"),
+		0, 404, 0.1, TEXT("google"));
+	TestEqual(TEXT("array body: model not found"), NotFound.FailureReason, FString(TEXT("model_not_found")));
+	TestTrue(TEXT("array body: message is read"), NotFound.ErrorMessage.Contains(TEXT("models/gemini-x")));
+
+	const FModelCallOutcome Invalid = Classify(
+		TEXT("[{\"error\":{\"code\":400,\"message\":\"Invalid JSON payload received.\",\"status\":\"INVALID_ARGUMENT\"}}]"),
+		0, 400, 0.1, TEXT("google"));
+	TestEqual(TEXT("array body: INVALID_ARGUMENT"), Invalid.FailureReason, FString(TEXT("invalid_request")));
+	TestEqual(TEXT("status becomes the error type"), Invalid.ErrorType, FString(TEXT("invalid_argument")));
+
+	const FModelCallOutcome Limited = Classify(
+		TEXT("{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric.\",\"status\":\"RESOURCE_EXHAUSTED\"}}"),
+		0, 429, 0.1, TEXT("google"));
+	TestEqual(TEXT("object body: RESOURCE_EXHAUSTED"), Limited.FailureReason, FString(TEXT("rate_limited")));
+
+	TestFalse(TEXT("an array with no object is not an error body"),
+		FKismetAICurlModelClient::ParseErrorJson(TEXT("[1,2]")).IsValid());
+	TestFalse(TEXT("HTML is not an error body"),
+		FKismetAICurlModelClient::ParseErrorJson(TEXT("<html>gateway</html>")).IsValid());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_ErrorInside200,"KismetAI.ApiFailure.ErrorInside200", KismetAIApiFailureTest::Flags)
 bool FApiFailure_ErrorInside200::RunTest(const FString& Parameters)
 {
 	using namespace KismetAIApiFailureTest;
