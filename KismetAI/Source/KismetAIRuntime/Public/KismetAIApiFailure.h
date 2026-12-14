@@ -60,6 +60,20 @@ namespace KismetAIApiFailure
 	// from its error type and message. Never empty.
 	KISMETAIRUNTIME_API FString ReasonForOutcome(const FModelCallOutcome& Outcome);
 
+	// curl exit codes for a TLS failure: handshake, certificate or key.
+	KISMETAIRUNTIME_API bool IsTlsExit(int32 ExitCode);
+
+	// What the user reads when curl failed: names the kind of network failure
+	// and whether the provider had started answering (ResponseCode 200).
+	KISMETAIRUNTIME_API FString TransportMessage(int32 ExitCode, int32 ResponseCode);
+
+	// How many retries a failed attempt gets. A failure that repeats exactly
+	// (a TLS interception, a stream this client cannot read, an error the
+	// provider sends inside a 200 stream) burned six requests in about twenty
+	// seconds and still failed; those get one retry. Transient provider
+	// conditions (rate limit, overload, internal error) keep ConfiguredMax.
+	KISMETAIRUNTIME_API int32 MaxRetriesFor(const FModelCallOutcome& Outcome, int32 ConfiguredMax);
+
 	// "anthropic_messages", "openai_responses" or "openai_chat".
 	KISMETAIRUNTIME_API FString ApiTypeName(EKismetAIWireProtocol Protocol);
 	KISMETAIRUNTIME_API const TSet<FString>& ApiTypes();

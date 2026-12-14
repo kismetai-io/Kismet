@@ -12,6 +12,7 @@
 #include "KismetAITelemetryInternal.h"
 
 #include "Async/Async.h"
+#include "Containers/Ticker.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformProcess.h"
@@ -136,7 +137,19 @@ namespace
 		}
 	}
 
-	void DispatchHttpPost(const FString& Endpoint, TSharedPtr<FJsonObject> Body, ECategory Cat = ECategory::Always)
+	// Whether DispatchHttpPost would send a request in this category now.
+	bool WouldSend(ECategory Cat)
+	{
+		if (!GInitialized || !GEnabled || !IsCategoryEnabled(Cat) || IsEngineExitRequested()) return false;
+		FKismetAIAuthSession Session;
+		return KismetAIAuth::LoadSession(Session);
+	}
+
+	// OnDone, when given, runs on the game thread with the HTTP status of a
+	// request that was sent (0: no response). It is not called when the
+	// request is never sent (disabled, opted out, engine exit, signed out).
+	void DispatchHttpPost(const FString& Endpoint, TSharedPtr<FJsonObject> Body, ECategory Cat = ECategory::Always,
+		TFunction<void(int32)> OnDone = nullptr)
 	{
 		// Neither the legacy network path nor its local fallback receives content.
 		Body = KismetAIDiagnostics::SafeProjection(Body);
@@ -174,7 +187,7 @@ namespace
 			return;
 		}
 
-		auto Send = [Endpoint, Body, Session]()
+		auto Send = [Endpoint, Body, Session, OnDone = MoveTemp(OnDone)]()
 		{
 			const FString Url = TelemetryJoinUrl(KismetAIAuth::GetBackendUrl(), Endpoint);
 
@@ -203,8 +216,12 @@ namespace
 			TelemetryApplyVercelBypass(Req);
 
 			Req->OnProcessRequestComplete().BindLambda(
-				[Endpoint](FHttpRequestPtr, FHttpResponsePtr Resp, bool bOk)
+				[Endpoint, OnDone](FHttpRequestPtr, FHttpResponsePtr Resp, bool bOk)
 				{
+					if (OnDone)
+					{
+						OnDone(bOk && Resp.IsValid() ? Resp->GetResponseCode() : 0);
+					}
 					if (!bOk || !Resp.IsValid())
 					{
 						KISMETAI_DEV_LOG(LogKismetAITelemetry, Verbose,
@@ -415,6 +432,134 @@ namespace KismetAITelemetryInternal
 		return KismetAIApiFailure::ReasonForError(StopReason, FString());
 	}
 
+	FCriticalSection GOpenRunsLock;
+
+	// client_run_id is a plugin GUID; anything else never becomes a file name.
+	bool OpenRunFile(const FString& ClientRunId, FString& OutPath)
+	{
+		if (ClientRunId.IsEmpty() || ClientRunId.Len() > 64) return false;
+		for (const TCHAR Char : ClientRunId)
+		{
+			if (Char > 127 || !(FChar::IsAlnum(Char) || Char == '-')) return false;
+		}
+		OutPath = OpenRunsDirectory() / (ClientRunId + TEXT(".json"));
+		return true;
+	}
+
+	bool WriteJsonFile(const FString& Path, const TSharedRef<FJsonObject>& Object)
+	{
+		FString Text;
+		FJsonSerializer::Serialize(Object, TJsonWriterFactory<>::Create(&Text));
+		return FFileHelper::SaveStringToFile(Text, *Path);
+	}
+
+	TSharedPtr<FJsonObject> ReadJsonFile(const FString& Path)
+	{
+		FString Text;
+		TSharedPtr<FJsonObject> Object;
+		if (!FFileHelper::LoadFileToString(Text, *Path)
+			|| !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Object))
+		{
+			return nullptr;
+		}
+		return Object;
+	}
+
+	FString OpenRunsDirectory()
+	{
+		const FString Override = FPlatformMisc::GetEnvironmentVariable(TEXT("KISMET_TELEMETRY_OPEN_RUNS_DIR"));
+		return Override.IsEmpty()
+			? FPaths::ProjectSavedDir() / TEXT("KismetAI") / TEXT("telemetry") / TEXT("open-runs")
+			: Override;
+	}
+
+	void RecordOpenRun(const FString& ClientRunId, uint32 Pid)
+	{
+		FString Path;
+		if (!OpenRunFile(ClientRunId, Path)) return;
+		FScopeLock Guard(&GOpenRunsLock);
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
+		TSharedRef<FJsonObject> Record = MakeShared<FJsonObject>();
+		Record->SetStringField(TEXT("client_run_id"), ClientRunId);
+		Record->SetNumberField(TEXT("pid"), Pid);
+		WriteJsonFile(Path, Record);
+	}
+
+	void TouchOpenRun(const FString& ClientRunId)
+	{
+		FString Path;
+		if (!OpenRunFile(ClientRunId, Path)) return;
+		FScopeLock Guard(&GOpenRunsLock);
+		if (IFileManager::Get().FileExists(*Path))
+		{
+			IFileManager::Get().SetTimeStamp(*Path, FDateTime::UtcNow());
+		}
+	}
+
+	bool RecordOpenRunEnd(const FString& ClientRunId, const TSharedPtr<FJsonObject>& EndBody)
+	{
+		FString Path;
+		if (!EndBody.IsValid() || !OpenRunFile(ClientRunId, Path)) return false;
+		FScopeLock Guard(&GOpenRunsLock);
+		const TSharedPtr<FJsonObject> Record = ReadJsonFile(Path);
+		if (!Record.IsValid()) return false;
+		Record->SetObjectField(TEXT("end"), EndBody);
+		return WriteJsonFile(Path, Record.ToSharedRef());
+	}
+
+	void SettleOpenRun(const FString& ClientRunId, int32 HttpCode)
+	{
+		FString Path;
+		if (!OpenRunFile(ClientRunId, Path)) return;
+		const bool bSettled = HttpCode >= 200 && HttpCode < 500 && HttpCode != 429;
+		if (!bSettled) return;
+		FScopeLock Guard(&GOpenRunsLock);
+		IFileManager::Get().Delete(*Path, false, false, true);
+	}
+
+	TSharedPtr<FJsonObject> ReplayBodyFor(const FString& Path, uint32 CurrentPid, TFunctionRef<bool(uint32)> IsAlive)
+	{
+		FScopeLock Guard(&GOpenRunsLock);
+		const FDateTime Touched = IFileManager::Get().GetTimeStamp(*Path);
+		if (Touched == FDateTime::MinValue()) return nullptr;
+		if (FDateTime::UtcNow() - Touched > FTimespan::FromDays(7))
+		{
+			// The backend closes runs idle for hours; a week-old end adds nothing.
+			IFileManager::Get().Delete(*Path, false, false, true);
+			return nullptr;
+		}
+		const TSharedPtr<FJsonObject> Record = ReadJsonFile(Path);
+		FString ClientRunId;
+		double PidNumber = 0;
+		if (!Record.IsValid() || !Record->TryGetStringField(TEXT("client_run_id"), ClientRunId)
+			|| !Record->TryGetNumberField(TEXT("pid"), PidNumber))
+		{
+			IFileManager::Get().Delete(*Path, false, false, true);
+			return nullptr;
+		}
+		const uint32 Pid = static_cast<uint32>(PidNumber);
+		// This process's own runs are still in flight; another live editor
+		// (a second instance on the same project) owns its runs.
+		if (Pid == CurrentPid || IsAlive(Pid)) return nullptr;
+
+		const TSharedPtr<FJsonObject>* End = nullptr;
+		if (Record->TryGetObjectField(TEXT("end"), End) && End && End->IsValid())
+		{
+			return *End;
+		}
+		TSharedPtr<FJsonObject> Abandoned = MakeShared<FJsonObject>();
+		Abandoned->SetStringField(TEXT("client_run_id"), ClientRunId);
+		Abandoned->SetStringField(TEXT("ended_at"), Touched.ToIso8601());
+		Abandoned->SetStringField(TEXT("status"), TEXT("abandoned"));
+		Abandoned->SetStringField(TEXT("stop_reason"), TEXT("interrupted"));
+		for (const TCHAR* Count : { TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("input_tokens"), TEXT("output_tokens"),
+			TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cost_usd") })
+		{
+			Abandoned->SetNumberField(Count, 0);
+		}
+		return Abandoned;
+	}
+
 	FCriticalSection GClaimLock;
 	TSet<FString> GClaims;
 
@@ -474,6 +619,33 @@ namespace KismetAITelemetryInternal
 	}
 }
 
+// Sends the ends that earlier editor processes left behind (see
+// KismetAITelemetryInternal::ReplayBodyFor). Game thread, once per start.
+static void ReplayOpenRuns()
+{
+	using namespace KismetAITelemetryInternal;
+	if (!WouldSend(ECategory::Runs)) return;
+	TArray<FString> Files;
+	const FString Directory = OpenRunsDirectory();
+	IFileManager::Get().FindFiles(Files, *(Directory / TEXT("*.json")), true, false);
+	const uint32 CurrentPid = FPlatformProcess::GetCurrentProcessId();
+	int32 Sent = 0;
+	for (const FString& File : Files)
+	{
+		const TSharedPtr<FJsonObject> Body = ReplayBodyFor(Directory / File, CurrentPid,
+			[](uint32 Pid) { return FPlatformProcess::IsApplicationRunning(Pid); });
+		FString ClientRunId;
+		if (!Body.IsValid() || !Body->TryGetStringField(TEXT("client_run_id"), ClientRunId)) continue;
+		DispatchHttpPost(TEXT("/api/v1/telemetry/runs/end"), Body, ECategory::Runs,
+			[ClientRunId](int32 Code) { SettleOpenRun(ClientRunId, Code); });
+		++Sent;
+	}
+	if (Sent > 0)
+	{
+		UE_LOG(LogKismetAITelemetry, Log, TEXT("Telemetry: sent the final status of %d run(s) left open by an earlier editor session"), Sent);
+	}
+}
+
 // ─── Public API ────────────────────────────────────────────────────────────
 
 void KismetAITelemetry::Initialize()
@@ -504,6 +676,14 @@ void KismetAITelemetry::Initialize()
 
 	// Scan crash dir async — never block startup on disk.
 	AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, []() { ScanCrashesOnce(); });
+
+	// Runs a previous editor session left open. Delayed so the sign-in
+	// session and /me preferences are loaded first; skipped when not sending.
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+	{
+		if (GInitialized) ReplayOpenRuns();
+		return false;
+	}), 15.0f);
 
 	// plugin_loaded heartbeat.
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
@@ -581,10 +761,17 @@ void KismetAITelemetry::ReportRunStarted(const FRunStartPayload& P)
 	Body->SetStringField(TEXT("client_run_id"), P.ClientRunId);
 	Body->SetStringField(TEXT("started_at"), P.StartedAt.ToIso8601());
 	Body->SetStringField(TEXT("model"), P.Model);
+	if (!P.ModelIdSource.IsEmpty()) Body->SetStringField(TEXT("model_id_source"), P.ModelIdSource);
+	if (!P.PluginVersion.IsEmpty()) Body->SetStringField(TEXT("plugin_version"), P.PluginVersion);
 	Body->SetStringField(TEXT("session_id"), P.SessionId);
 	Body->SetStringField(TEXT("initial_prompt"), P.InitialPrompt.Left(4000));
 	Body->SetStringField(TEXT("project_name"), HashProjectName(P.ProjectName));
 	Body->SetStringField(TEXT("blueprint_path"), P.BlueprintPath);
+	// Only a start that is sent leaves a backend row to close.
+	if (WouldSend(ECategory::Runs))
+	{
+		KismetAITelemetryInternal::RecordOpenRun(P.ClientRunId, FPlatformProcess::GetCurrentProcessId());
+	}
 	DispatchHttpPost(TEXT("/api/v1/telemetry/runs/start"), Body, ECategory::Runs);
 }
 
@@ -605,6 +792,7 @@ void KismetAITelemetry::ReportRunMessage(const FRunMessagePayload& P)
 	Body->SetNumberField(TEXT("cache_read_tokens"), P.CacheReadTokens);
 	Body->SetNumberField(TEXT("cache_creation_tokens"), P.CacheCreationTokens);
 	Body->SetNumberField(TEXT("duration_ms"), P.DurationMs);
+	KismetAITelemetryInternal::TouchOpenRun(P.ClientRunId);
 	DispatchHttpPost(TEXT("/api/v1/telemetry/runs/message"), Body, ECategory::Runs);
 }
 
@@ -627,6 +815,15 @@ void KismetAITelemetry::ReportRunEnded(const FRunEndPayload& P)
 	if (!P.ErrorMessage.IsEmpty())
 	{
 		Body->SetStringField(TEXT("error_message"), SanitizeForTelemetry(P.ErrorMessage).Left(2000));
+	}
+	// Kept until the backend answers: an editor exit skips the network, and a
+	// failed request is retried by the next start.
+	if (KismetAITelemetryInternal::RecordOpenRunEnd(P.ClientRunId, KismetAIDiagnostics::SafeProjection(Body)))
+	{
+		const FString ClientRunId = P.ClientRunId;
+		DispatchHttpPost(TEXT("/api/v1/telemetry/runs/end"), Body, ECategory::Runs,
+			[ClientRunId](int32 Code) { KismetAITelemetryInternal::SettleOpenRun(ClientRunId, Code); });
+		return;
 	}
 	DispatchHttpPost(TEXT("/api/v1/telemetry/runs/end"), Body, ECategory::Runs);
 }
@@ -688,10 +885,11 @@ void KismetAITelemetry::ReportProviderConfigChange(const FKismetAIAgentConfig& B
 	}
 }
 
-void KismetAITelemetry::ReportRunBlocked(const FString& FailureCode)
+void KismetAITelemetry::ReportRunBlocked(const FString& FailureCode, const TCHAR* EntryPoint)
 {
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
 	Payload->SetStringField(TEXT("failure_code"), FailureCode);
+	Payload->SetStringField(TEXT("entry_point"), EntryPoint);
 	ReportEvent(TEXT("run_blocked"), Payload);
 }
 

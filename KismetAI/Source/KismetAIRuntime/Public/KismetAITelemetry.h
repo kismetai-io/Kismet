@@ -26,6 +26,8 @@ namespace KismetAITelemetry
 		FString ClientRunId;
 		FDateTime StartedAt;
 		FString Model;
+		FString ModelIdSource;   // FKismetAIAgentConfig::ModelIdSource
+		FString PluginVersion;   // the version that ran, not the machine's latest
 		FString SessionId;
 		FString InitialPrompt;
 		FString ProjectName;
@@ -140,9 +142,10 @@ namespace KismetAITelemetry
 	// profile whose stored key changed to a non-empty value.
 	KISMETAIRUNTIME_API void ReportProviderConfigChange(const FKismetAIAgentConfig& Before, const FKismetAIAgentConfig& After);
 
-	// run_blocked {failure_code}: a run the user asked for was refused before
-	// any model request was sent.
-	KISMETAIRUNTIME_API void ReportRunBlocked(const FString& FailureCode);
+	// run_blocked {failure_code, entry_point}: a run the user asked for was
+	// refused before any model request was sent. EntryPoint is "panel" (the
+	// Kismet panel) or "http" (/api/v1/agent/run and /api/v1/agent/runs).
+	KISMETAIRUNTIME_API void ReportRunBlocked(const FString& FailureCode, const TCHAR* EntryPoint = TEXT("panel"));
 
 	// Crash report (own table). Called by the startup scanner; can also be
 	// called by a runtime crash hook in future.
