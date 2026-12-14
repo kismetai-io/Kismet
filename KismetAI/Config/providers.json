@@ -1,6 +1,6 @@
 {
 	"schema_version": 1,
-	"_comment": "Provider profiles: where a request goes and how it authenticates. A model's 'provider' in models.json names one of these; a run can also pick a profile explicitly. 'key_slot' names the encrypted key file (~/.kismet/<slot>_key.enc) and the in-memory key; the anthropic/openai/minimax slots are the same files KismetAI has always used. Base URLs: a user override in settings wins, then 'base_url_env', then 'base_url'. Endpoints checked 2026-11-06 against each vendor's docs. 'models_url' / 'models_format' name the model list the picker refreshes from at runtime ({base} = resolved base URL, {origin} = its scheme://host); list endpoints checked 2026-11-25. Z.ai and MiniMax publish no documented list, so they keep the curated rows.",
+	"_comment": "Provider profiles: where a request goes and how it authenticates. A model's 'provider' in models.json names one of these; a run can also pick a profile explicitly. 'key_slot' names the encrypted key file (~/.kismet/<slot>_key.enc) and the in-memory key; the anthropic/openai/minimax slots are the same files KismetAI has always used. Base URLs: a user override in settings wins, then 'base_url_env', then 'base_url'. Endpoints checked 2026-11-06 against each vendor's docs. 'models_url' / 'models_format' name the model list the picker refreshes from at runtime ({base} = resolved base URL, {origin} = its scheme://host); list endpoints checked 2026-11-25. Z.ai and MiniMax publish no documented list, so they keep the curated rows. 'balance_url' / 'balance_format' name a free balance endpoint the pre-run check reads to catch an empty account (DeepSeek, Moonshot and OpenRouter key limits; checked 2026-12-13); 'billing_url' is where the user adds credit.",
 	"providers": [
 		{
 			"id": "anthropic",
@@ -14,6 +14,7 @@
 			"auth": "x-api-key",
 			"prompt_cache_markers": true,
 			"key_url": "https://platform.claude.com/settings/keys",
+			"billing_url": "https://platform.claude.com/settings/billing",
 			"models_url": "{base}/v1/models?limit=1000",
 			"models_format": "anthropic",
 			"models_headers": { "anthropic-version": "2023-06-01" }
@@ -30,6 +31,7 @@
 			"key_env": "OPENAI_API_KEY",
 			"auth": "bearer",
 			"key_url": "https://platform.openai.com/api-keys",
+			"billing_url": "https://platform.openai.com/settings/organization/billing/overview",
 			"models_url": "{base}/v1/models",
 			"models_format": "openai"
 		},
@@ -61,6 +63,9 @@
 			"auth": "x-api-key+bearer",
 			"key_url": "https://platform.deepseek.com/api_keys",
 			"models_url": "{origin}/models",
+			"balance_url": "{origin}/user/balance",
+			"balance_format": "deepseek",
+			"billing_url": "https://platform.deepseek.com/top_up",
 			"models_format": "openai"
 		},
 		{
@@ -87,6 +92,8 @@
 			"auth": "x-api-key+bearer",
 			"key_url": "https://platform.kimi.ai/console/api-keys",
 			"models_url": "{origin}/v1/models",
+			"balance_url": "{origin}/v1/users/me/balance",
+			"balance_format": "moonshot",
 			"models_format": "openai"
 		},
 		{
@@ -117,7 +124,10 @@
 			"extra_headers": { "X-Title": "KismetAI" },
 			"key_url": "https://openrouter.ai/settings/keys",
 			"models_url": "{base}/models",
-			"models_format": "openrouter"
+			"models_format": "openrouter",
+			"balance_url": "{base}/key",
+			"balance_format": "openrouter_key",
+			"billing_url": "https://openrouter.ai/settings/credits"
 		},
 		{
 			"id": "opencode-go",

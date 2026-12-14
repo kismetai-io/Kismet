@@ -14,6 +14,7 @@
 #include "KismetAIKeyStore.h"
 #include "KismetAILLMProvider.h"
 #include "KismetAIProviderProfile.h"
+#include "KismetAIProviderCheck.h"
 #include "KismetAIModelRegistry.h"
 #include "KismetAISessionStorage.h"
 #include "KismetAIUpdater.h"
@@ -932,6 +933,21 @@ FString UKismetAIBridge::GetProviders()
 		Row->SetStringField(TEXT("base_url"), KismetAIProviders::GetBaseUrl(Config, Profile));
 		Row->SetBoolField(TEXT("base_url_overridden"), Config.ProviderBaseUrls.Contains(Profile.Id));
 		Row->SetBoolField(TEXT("active"), Profile.Id == ActiveId);
+		// The pre-run check of the selected model, once one has answered:
+		// {status: ok|blocked|warning, code, message}. Unchecked shows nothing.
+		if (Profile.Id == ActiveId)
+		{
+			if (const TOptional<FKismetAIProviderCheckResult> Check = FKismetAIProviderCheckCache::Get().Lookup(Config))
+			{
+				if (Check->Status != EKismetAIProviderCheckStatus::Unchecked)
+				{
+					TSharedRef<FJsonObject> CheckObj = Check->ToJson();
+					CheckObj->SetStringField(TEXT("status"), Check->Blocks() ? TEXT("blocked")
+						: Check->Status == EKismetAIProviderCheckStatus::RateLimited ? TEXT("warning") : TEXT("ok"));
+					Row->SetObjectField(TEXT("check"), CheckObj);
+				}
+			}
+		}
 		// "curated", "live, <time>", "not running": where the picker rows came from.
 		Row->SetStringField(TEXT("models_source"), FKismetAIModelRegistry::Get().GetSourceLabel(Profile.Id));
 		Rows.Add(MakeShared<FJsonValueObject>(Row));

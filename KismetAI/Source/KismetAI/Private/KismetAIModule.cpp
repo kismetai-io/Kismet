@@ -572,6 +572,8 @@ void FKismetAIModule::StartupModule()
 		{
 			FKismetAIModelRegistry::Get().RefreshAllAsync(AgentConfig);
 		}
+		// The selected provider and model, checked before the first run.
+		RefreshProviderCheck();
 	}
 
 	// A key saved or a sign-in finished in the settings window: read that
@@ -596,6 +598,8 @@ void FKismetAIModule::StartupModule()
 				// Touches panels only, never a UObject. The id is a providers.json id.
 				if (FModuleManager::Get().IsModuleLoaded(TEXT("KismetAI")))
 				{
+					// A key saved or a sign-in finished: check the selection again.
+					FKismetAIModule::Get().RefreshProviderCheck(/*bForce=*/true);
 					FKismetAIModule::Get().BroadcastJS(FString::Printf(
 						TEXT("window.onProvidersChanged && window.onProvidersChanged('%s', %s)"),
 						*Id.ReplaceCharWithEscapedChar(), bConnected ? TEXT("true") : TEXT("false")));
@@ -1236,7 +1240,62 @@ void FKismetAIModule::BroadcastJS(const FString& Script)
 void FKismetAIModule::SetAgentConfig(const FKismetAIAgentConfig& InConfig)
 {
 	KismetAITelemetry::ReportProviderConfigChange(AgentConfig, InConfig);
+	const FKismetAIProviderProfile& Before = KismetAIProviders::ResolveProfile(AgentConfig);
+	const FString BeforeKey = KismetAIProviderCheck::CacheKey(AgentConfig, Before);
 	AgentConfig = InConfig;
+	// A new provider, model, base URL or key: check it now, before the first run.
+	if (KismetAIProviderCheck::CacheKey(AgentConfig, KismetAIProviders::ResolveProfile(AgentConfig)) != BeforeKey)
+	{
+		RefreshProviderCheck();
+	}
+}
+
+void FKismetAIModule::RefreshProviderCheck(bool bForce)
+{
+	// Automation and unattended runs stay off the network, as the model lists do.
+	if (ProviderCheckForTests || AgentFactoryForTests || GIsAutomationTesting || FApp::IsUnattended())
+	{
+		return;
+	}
+	FKismetAIProviderCheckCache::Get().RequestAsync(AgentConfig, bForce, [](const FKismetAIProviderCheckResult& Result)
+	{
+		// Touches panels only, never a UObject.
+		if (!FModuleManager::Get().IsModuleLoaded(TEXT("KismetAI")))
+		{
+			return;
+		}
+		FKismetAIModule::Get().BroadcastJS(FString::Printf(
+			TEXT("window.onProviderCheck && window.onProviderCheck(%s)"), *CondenseJsonObject(Result.ToJson())));
+	});
+}
+
+TOptional<FKismetAIProviderCheckResult> FKismetAIModule::LookupProviderCheck(const FKismetAIAgentConfig& Config)
+{
+	if (ProviderCheckForTests)
+	{
+		return ProviderCheckForTests(Config);
+	}
+	if (AgentFactoryForTests || GIsAutomationTesting)
+	{
+		return {};
+	}
+	FKismetAIProviderCheckCache& Cache = FKismetAIProviderCheckCache::Get();
+	const TOptional<FKismetAIProviderCheckResult> Cached = Cache.Lookup(Config);
+	// Nothing fresh: check now for the next launch; this one proceeds. A
+	// refusal is checked again at once, so a fixed key or a top-up is seen on
+	// the next Send rather than when the cached answer expires.
+	if (!Cached.IsSet() || Cached->Blocks())
+	{
+		Cache.RequestAsync(Config, /*bForce=*/Cached.IsSet(), [](const FKismetAIProviderCheckResult& Result)
+		{
+			if (FModuleManager::Get().IsModuleLoaded(TEXT("KismetAI")))
+			{
+				FKismetAIModule::Get().BroadcastJS(FString::Printf(
+					TEXT("window.onProviderCheck && window.onProviderCheck(%s)"), *CondenseJsonObject(Result.ToJson())));
+			}
+		});
+	}
+	return Cached;
 }
 
 void FKismetAIModule::LaunchAgent(const FString& UserMessage, const FString& ImagesJson, const FString& SessionId, const FString& RefsJson)
@@ -1276,6 +1335,26 @@ void FKismetAIModule::LaunchAgent(const FString& UserMessage, const FString& Ima
 			BroadcastJS(FString::Printf(
 				TEXT("window.onAgentEvent && window.onAgentEvent('error', %s)"), *ErrJson));
 			return;
+		}
+	}
+
+	// Pre-run provider check: a rejected key, an empty account, a model the
+	// provider does not list or a local server that is down refuses the run
+	// before any model request, with one next step. Read from the cache only;
+	// no answer yet, or a check that could not finish, lets the run proceed.
+	if (const TOptional<FKismetAIProviderCheckResult> Check = LookupProviderCheck(AgentConfig))
+	{
+		if (Check->Blocks())
+		{
+			KismetAITelemetry::ReportRunBlocked(Check->Code());
+			BroadcastJS(FString::Printf(
+				TEXT("window.onAgentEvent && window.onAgentEvent('error', %s)"), *CondenseJsonObject(Check->ToJson())));
+			return;
+		}
+		if (Check->Status == EKismetAIProviderCheckStatus::RateLimited)
+		{
+			BroadcastJS(FString::Printf(
+				TEXT("window.onProviderNotice && window.onProviderNotice(%s)"), *CondenseJsonObject(Check->ToJson())));
 		}
 	}
 
@@ -9042,6 +9121,19 @@ FKismetAIModule::FExternalSubmit FKismetAIModule::SubmitExternalRun(const FHttpS
 		}
 	}
 
+	// Pre-run provider check, as on the panel path. 424: the request is fine,
+	// the provider it depends on is not. The data carries the provider, model,
+	// HTTP status, a billing or key page and models the provider does list.
+	if (const TOptional<FKismetAIProviderCheckResult> Check = LookupProviderCheck(RunConfig))
+	{
+		if (Check->Blocks())
+		{
+			KismetAITelemetry::ReportRunBlocked(Check->Code(), TEXT("http"));
+			Out.ErrorData = Check->ToJson();
+			return Refuse(424, *Check->Code(), Check->Message);
+		}
+	}
+
 	// An HTTP agent run is unattended: nobody can approve anything mid-run, so
 	// it may only change what the caller grants it explicitly. The
 	// optional 'authority' object — {"operations": [...], "scope": [...]} —
@@ -9191,7 +9283,14 @@ bool FKismetAIModule::HandleAgentRun(const FHttpServerRequest& Request, const FH
 	const FExternalSubmit Submit = SubmitExternalRun(Request);
 	if (Submit.ErrorStatus != 0)
 	{
-		SendError(OnComplete, Submit.ErrorStatus, Submit.ErrorCode, Submit.ErrorMessage);
+		if (Submit.ErrorData.IsValid())
+		{
+			KismetAIExternalRunHttp::SendErrorWithData(OnComplete, Submit.ErrorStatus, Submit.ErrorCode, Submit.ErrorMessage, Submit.ErrorData.ToSharedRef());
+		}
+		else
+		{
+			SendError(OnComplete, Submit.ErrorStatus, Submit.ErrorCode, Submit.ErrorMessage);
+		}
 		return true;
 	}
 	const FKismetAIExternalRunRef Record = Submit.Record.ToSharedRef();
@@ -9227,7 +9326,14 @@ bool FKismetAIModule::HandleAgentRunSubmit(const FHttpServerRequest& Request, co
 	const FExternalSubmit Submit = SubmitExternalRun(Request);
 	if (Submit.ErrorStatus != 0)
 	{
-		SendError(OnComplete, Submit.ErrorStatus, Submit.ErrorCode, Submit.ErrorMessage);
+		if (Submit.ErrorData.IsValid())
+		{
+			KismetAIExternalRunHttp::SendErrorWithData(OnComplete, Submit.ErrorStatus, Submit.ErrorCode, Submit.ErrorMessage, Submit.ErrorData.ToSharedRef());
+		}
+		else
+		{
+			SendError(OnComplete, Submit.ErrorStatus, Submit.ErrorCode, Submit.ErrorMessage);
+		}
 		return true;
 	}
 	TSharedRef<FJsonObject> Data = StatusOf(*Session, *Submit.Record);

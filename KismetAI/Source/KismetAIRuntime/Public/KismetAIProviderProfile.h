@@ -82,6 +82,14 @@ struct KISMETAIRUNTIME_API FKismetAIProviderProfile
 	FString ModelsFormat;               // "openrouter", "anthropic", "openai", "google", "ollama", "lmstudio"
 	TMap<FString, FString> ModelsHeaders;  // sent with the list request only
 	FString ModelsAuth;                 // "x-goog-api-key" = send the key in that header instead of the profile's style
+
+	// Pre-run check (KismetAIProviderCheck). BalanceUrl is a free account
+	// balance endpoint ("{base}"/"{origin}" as above), read with the list
+	// headers; BalanceFormat names its body ("deepseek", "moonshot",
+	// "openrouter_key"). BillingUrl is where the user adds credit.
+	FString BalanceUrl;
+	FString BalanceFormat;
+	FString BillingUrl;
 };
 
 class KISMETAIRUNTIME_API FKismetAIProviderRegistry
