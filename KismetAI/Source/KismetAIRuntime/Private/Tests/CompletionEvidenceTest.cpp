@@ -131,3 +131,110 @@ bool FCompletionEvidenceSemanticRepair::RunTest(const FString& Parameters)
 	TestFalse(TEXT("same edit with fresh revision and reordered keys resolves failure"), Ledger.HasUnresolvedEvidence());
 	return true;
 }
+
+
+// run_end telemetry's verification value. Each case is one run's evidence;
+// see docs/run-verification.md for the definition.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionEvidenceVerification,
+	"KismetAI.CompletionEvidence.Verification", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FCompletionEvidenceVerification::RunTest(const FString& Parameters)
+{
+	auto Call = [](const TCHAR* Tool, const TCHAR* Status, const FKismetAIMutationOutcome* Outcome, const TCHAR* Run, const TCHAR* Value = TEXT("one"))
+	{
+		auto Entry = MakeShared<FJsonObject>();
+		Entry->SetStringField(TEXT("tool_name"), Tool); Entry->SetStringField(TEXT("status"), Status);
+		Entry->SetStringField(TEXT("run_id"), Run); Entry->SetStringField(TEXT("call_id"), Run);
+		auto Input = MakeShared<FJsonObject>();
+		Input->SetStringField(TEXT("blueprint"), TEXT("/Game/A.A")); Input->SetStringField(TEXT("value"), Value);
+		Entry->SetObjectField(TEXT("input"), Input);
+		if (Outcome) Entry->SetObjectField(TEXT("mutation_outcome"), Outcome->ToJson());
+		return Entry;
+	};
+	auto Is = [this](const TCHAR* What, const TCHAR* Actual, const TCHAR* Expected)
+	{
+		TestEqual(What, FString(Actual), FString(Expected));
+	};
+	using namespace KismetAIRunVerification;
+
+	FKismetAIMutationOutcome Edit;
+	Edit.PackageName = TEXT("/Game/A"); Edit.bAppliedInMemory = true;
+	Edit.SaveStatus = EKismetAISaveStatus::Saved; Edit.CompileStatus = EKismetAICompileStatus::NotRun;
+	FKismetAIMutationOutcome Compile;
+	Compile.PackageName = TEXT("/Game/A"); Compile.CompileStatus = EKismetAICompileStatus::Succeeded;
+
+	FKismetAIRunOutcomeLedger Empty;
+	Is(TEXT("read-only run"), Empty.ClassifyVerification(true), NoChange);
+	Is(TEXT("read-only failed run"), Empty.ClassifyVerification(false), NoChange);
+
+	FKismetAIRunOutcomeLedger Clean;
+	Clean.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("succeeded"), &Edit, TEXT("r")));
+	Is(TEXT("edit without a compile"), Clean.ClassifyVerification(true), Unverified);
+	Clean.RecordCommittedCall(Call(TEXT("compile_blueprint"), TEXT("succeeded"), &Compile, TEXT("r")));
+	Is(TEXT("edit then compile"), Clean.ClassifyVerification(true), Verified);
+	TestEqual(TEXT("one asset changed"), Clean.GetChangedPackageCount(), 1);
+	Is(TEXT("verified edit in a run that did not finish"), Clean.ClassifyVerification(false), Partial);
+	TestEqual(TEXT("completion summary carries verification"),
+		Clean.BuildCompletionSummary(TEXT("completed"))->GetStringField(TEXT("verification")), FString(Verified));
+	TestEqual(TEXT("completion summary carries the count"),
+		Clean.BuildCompletionSummary(TEXT("completed"))->GetNumberField(TEXT("changed_asset_count")), 1.0);
+	Clean.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("succeeded"), &Edit, TEXT("r"), TEXT("two")));
+	Is(TEXT("a later edit makes the compile stale"), Clean.ClassifyVerification(true), Unverified);
+
+	FKismetAIRunOutcomeLedger Broken;
+	Broken.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("succeeded"), &Edit, TEXT("r")));
+	FKismetAIMutationOutcome BadCompile = Compile; BadCompile.CompileStatus = EKismetAICompileStatus::Failed; BadCompile.CompileErrorCount = 2;
+	Broken.RecordCommittedCall(Call(TEXT("compile_blueprint"), TEXT("succeeded"), &BadCompile, TEXT("r")));
+	Is(TEXT("changed asset does not compile"), Broken.ClassifyVerification(true), Failed);
+
+	FKismetAIRunOutcomeLedger SaveFailed;
+	FKismetAIMutationOutcome Unsaved = Edit; Unsaved.CompileStatus = EKismetAICompileStatus::Succeeded;
+	Unsaved.SaveStatus = EKismetAISaveStatus::Failed; Unsaved.SaveError = TEXT("read-only");
+	SaveFailed.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("succeeded"), &Unsaved, TEXT("r")));
+	Is(TEXT("save failed"), SaveFailed.ClassifyVerification(true), Failed);
+
+	FKismetAIRunOutcomeLedger NotAutosaved;
+	FKismetAIMutationOutcome InMemory = Edit; InMemory.CompileStatus = EKismetAICompileStatus::Succeeded;
+	InMemory.SaveStatus = EKismetAISaveStatus::NotRequested; InMemory.SaveSkipReason = KismetAISaveSkipReason::EvalMode;
+	NotAutosaved.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("succeeded"), &InMemory, TEXT("r")));
+	Is(TEXT("a save that was not requested is not a failure"), NotAutosaved.ClassifyVerification(true), Verified);
+
+	// A rejected edit reports an outcome that applied nothing.
+	FKismetAIMutationOutcome NothingApplied;
+	NothingApplied.PackageName = TEXT("/Game/A"); NothingApplied.SaveSkipReason = KismetAISaveSkipReason::NothingApplied;
+	FKismetAIRunOutcomeLedger Rejected;
+	Rejected.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("failed"), &NothingApplied, TEXT("r")));
+	Is(TEXT("every attempted edit was rejected"), Rejected.ClassifyVerification(true), Failed);
+	Rejected.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("succeeded"), &Edit, TEXT("r"), TEXT("other")));
+	Rejected.RecordCommittedCall(Call(TEXT("compile_blueprint"), TEXT("succeeded"), &Compile, TEXT("r")));
+	Is(TEXT("one edit rejected, another applied and compiled"), Rejected.ClassifyVerification(true), Partial);
+	Rejected.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("succeeded"), &Edit, TEXT("r")));
+	Rejected.RecordCommittedCall(Call(TEXT("compile_blueprint"), TEXT("succeeded"), &Compile, TEXT("r")));
+	Is(TEXT("the rejected edit later applied"), Rejected.ClassifyVerification(true), Verified);
+
+	FKismetAIRunOutcomeLedger CompileOnly;
+	CompileOnly.RecordCommittedCall(Call(TEXT("compile_blueprint"), TEXT("failed"), &BadCompile, TEXT("r")));
+	Is(TEXT("compiling an unchanged broken asset is not this run's change"), CompileOnly.ClassifyVerification(true), NoChange);
+
+	FKismetAIRunOutcomeLedger Unknown;
+	Unknown.RecordUnknown(TEXT("edit_blueprint has no structured evidence"));
+	Is(TEXT("a call without evidence"), Unknown.ClassifyVerification(true), Unverified);
+
+	FKismetAIRunOutcomeLedger Unrestored;
+	FKismetAIMutationOutcome Rollback;
+	Rollback.PackageName = TEXT("/Game/A"); Rollback.RecoveryStatus = EKismetAIRecoveryStatus::RestoreFailed;
+	Unrestored.Record(TEXT("edit_blueprint"), Rollback);
+	Is(TEXT("an unverified rollback"), Unrestored.ClassifyVerification(true), Unverified);
+
+	// A resumed session: the earlier run's unresolved evidence stays in the
+	// completion summary but is not this run's outcome.
+	FKismetAIRunOutcomeLedger Resumed;
+	Resumed.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("succeeded"), &Unsaved, TEXT("old")));
+	Resumed.RecordCommittedCall(Call(TEXT("edit_blueprint"), TEXT("failed"), &NothingApplied, TEXT("old"), TEXT("lost")));
+	Resumed.Record(TEXT("edit_blueprint"), Rollback);
+	Resumed.RetainPriorUnresolved();
+	Resumed.RecordUnknown(TEXT("Earlier run old: edit_blueprint has an uncertain mutation outcome"));
+	Resumed.MarkRunStart();
+	Is(TEXT("earlier-run evidence is not this run's change"), Resumed.ClassifyVerification(true), NoChange);
+	TestTrue(TEXT("earlier-run evidence still needs attention"), Resumed.NeedsAttention());
+	return true;
+}

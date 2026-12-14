@@ -307,6 +307,12 @@ bool FKismetAIMutationOutcome::TryExtractFromToolResult(const FString& ToolResul
 	return FromJson(*OutcomeObj, Out);
 }
 
+const TSet<FString>& KismetAIRunVerification::Values()
+{
+	static const TSet<FString> Set = {Verified, Partial, Unverified, NoChange, Failed};
+	return Set;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // FKismetAIRunOutcomeLedger
 // ─────────────────────────────────────────────────────────────────────────────
@@ -348,6 +354,7 @@ void FKismetAIRunOutcomeLedger::Record(const FString& ToolName, const FKismetAIM
 			|| ToolName == TEXT("edit_material") || ToolName == TEXT("create_material_expression")));
 	State.bEverSavedWithPreexistingChanges |= Outcome.SavedIncludesPreexistingChanges();
 	State.bEverRestoreIncomplete |= Outcome.IsRestoreIncomplete();
+	State.bRestoreIncompleteThisRun |= Outcome.IsRestoreIncomplete();
 	State.MutationCount += Outcome.bAppliedInMemory ? 1 : 0;
 }
 
@@ -387,11 +394,13 @@ void FKismetAIRunOutcomeLedger::RecordCommittedCall(const TSharedPtr<FJsonObject
 	if (Status != TEXT("succeeded"))
 	{
 		FailedOperations.Add(FailureKey, FString::Printf(TEXT("%s: %s did not complete (%s, run %s)."), *TargetText, *Tool, *CallId, *RunId));
+		if (bMutation && !bCompile) RunFailedOperations.Add(FailureKey);
 	}
 	else if (bHasOutcome && ((bCompile && Outcome.CompileStatus == EKismetAICompileStatus::Succeeded)
 		|| (!bCompile && Outcome.bAppliedInMemory)))
 	{
 		FailedOperations.Remove(FailureKey);
+		RunFailedOperations.Remove(FailureKey);
 	}
 	if (bHasOutcome)
 	{
@@ -435,6 +444,47 @@ void FKismetAIRunOutcomeLedger::RetainPriorUnresolved()
 	}
 }
 
+void FKismetAIRunOutcomeLedger::MarkRunStart()
+{
+	for (auto& Pair : Packages)
+	{
+		Pair.Value.MutationCount = 0;
+		Pair.Value.bRestoreIncompleteThisRun = false;
+	}
+	RunFailedOperations.Reset();
+	RunStartUnknownCount = UnknownOperations.Num();
+}
+
+int32 FKismetAIRunOutcomeLedger::GetChangedPackageCount() const
+{
+	int32 Changed = 0;
+	for (const auto& Pair : Packages) Changed += Pair.Value.MutationCount > 0 ? 1 : 0;
+	return Changed;
+}
+
+const TCHAR* FKismetAIRunOutcomeLedger::ClassifyVerification(bool bRunCompleted) const
+{
+	bool bChanged = false;
+	bool bBroken = false;
+	bool bMissingEvidence = UnknownOperations.Num() > RunStartUnknownCount;
+	for (const auto& Pair : Packages)
+	{
+		const FPackageState& State = Pair.Value;
+		bMissingEvidence |= State.bRestoreIncompleteThisRun;
+		if (State.MutationCount == 0) continue;
+		bChanged = true;
+		bBroken |= State.Last.CompileStatus == EKismetAICompileStatus::Failed
+			|| State.Last.SaveStatus == EKismetAISaveStatus::Failed;
+		bMissingEvidence |= State.bCompileRequired && State.Last.CompileStatus == EKismetAICompileStatus::NotRun;
+	}
+	if (bBroken) return KismetAIRunVerification::Failed;
+	if (bMissingEvidence) return KismetAIRunVerification::Unverified;
+	// Nothing applied: a read-only run, or every edit it attempted was rejected.
+	if (!bChanged) return RunFailedOperations.IsEmpty() ? KismetAIRunVerification::NoChange : KismetAIRunVerification::Failed;
+	if (!bRunCompleted || !RunFailedOperations.IsEmpty()) return KismetAIRunVerification::Partial;
+	return KismetAIRunVerification::Verified;
+}
+
 TArray<FString> FKismetAIRunOutcomeLedger::GetUnverifiedPackages(bool bCurrentRunOnly) const
 {
 	TArray<FString> Out;
@@ -462,8 +512,9 @@ TSharedPtr<FJsonObject> FKismetAIRunOutcomeLedger::BuildCompletionSummary(const 
 	if (!UnknownOperations.IsEmpty() || !GetUnrestoredPackages().IsEmpty()) Status = TEXT("uncertain");
 	Out->SetStringField(TEXT("status"), Status);
 	Out->SetStringField(TEXT("scope"), TEXT("executed_operations"));
-	int32 Changed = 0;
-	for (const auto& Pair : Packages) Changed += Pair.Value.MutationCount > 0 ? 1 : 0;
+	const int32 Changed = GetChangedPackageCount();
+	Out->SetStringField(TEXT("verification"), ClassifyVerification(TerminalOutcome == TEXT("completed")));
+	Out->SetNumberField(TEXT("changed_asset_count"), Changed);
 	FString Summary = Changed > 0
 		? FString::Printf(TEXT("%d asset%s changed."), Changed, Changed == 1 ? TEXT("") : TEXT("s"))
 		: TEXT("No asset changes verified.");
