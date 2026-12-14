@@ -16,7 +16,7 @@ using namespace KismetAITestFakes;
 
 namespace KismetAICompletionEvidenceRunTest
 {
-	constexpr auto Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+	constexpr auto CompletionEvidenceTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 	FKismetAIAgentConfig Config()
 	{
 		FKismetAIAgentConfig C;
@@ -87,7 +87,7 @@ namespace KismetAICompletionEvidenceRunTest
 }
 using namespace KismetAICompletionEvidenceRunTest;
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_SaveFailure, "KismetAI.CompletionEvidenceRun.SaveFailureOverridesDone", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_SaveFailure, "KismetAI.CompletionEvidenceRun.SaveFailureOverridesDone", CompletionEvidenceTestFlags)
 bool FCompletionRun_SaveFailure::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Failed));
@@ -103,7 +103,7 @@ bool FCompletionRun_SaveFailure::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_MultiAsset, "KismetAI.CompletionEvidenceRun.UnrelatedSuccessPreservesFailure", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_MultiAsset, "KismetAI.CompletionEvidenceRun.UnrelatedSuccessPreservesFailure", CompletionEvidenceTestFlags)
 bool FCompletionRun_MultiAsset::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools;
@@ -122,7 +122,7 @@ bool FCompletionRun_MultiAsset::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_ReadOnly, "KismetAI.CompletionEvidenceRun.ReadOnlyNeedsNoCompile", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_ReadOnly, "KismetAI.CompletionEvidenceRun.ReadOnlyNeedsNoCompile", CompletionEvidenceTestFlags)
 bool FCompletionRun_ReadOnly::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; FScriptedModelClient Model({ MakeTextTurn(TEXT("A Blueprint is an asset.")) });
@@ -135,7 +135,7 @@ bool FCompletionRun_ReadOnly::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Cancel, "KismetAI.CompletionEvidenceRun.CancelPreservesUnverifiedEdit", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Cancel, "KismetAI.CompletionEvidenceRun.CancelPreservesUnverifiedEdit", CompletionEvidenceTestFlags)
 bool FCompletionRun_Cancel::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved, EKismetAICompileStatus::NotRun));
@@ -153,7 +153,7 @@ bool FCompletionRun_Cancel::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Bounded, "KismetAI.CompletionEvidenceRun.MissingCompileContinuationIsBounded", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Bounded, "KismetAI.CompletionEvidenceRun.MissingCompileContinuationIsBounded", CompletionEvidenceTestFlags)
 bool FCompletionRun_Bounded::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved, EKismetAICompileStatus::NotRun));
@@ -167,7 +167,7 @@ bool FCompletionRun_Bounded::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_JournalLoss, "KismetAI.CompletionEvidenceRun.JournalLossIsUncertain", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_JournalLoss, "KismetAI.CompletionEvidenceRun.JournalLossIsUncertain", CompletionEvidenceTestFlags)
 bool FCompletionRun_JournalLoss::RunTest(const FString& Parameters)
 {
 	AddExpectedError(TEXT("Session journal write failed"), EAutomationExpectedErrorFlags::Contains, 1);
@@ -184,7 +184,7 @@ bool FCompletionRun_JournalLoss::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Resume, "KismetAI.CompletionEvidenceRun.ResumeAttributesPriorFailure", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Resume, "KismetAI.CompletionEvidenceRun.ResumeAttributesPriorFailure", CompletionEvidenceTestFlags)
 bool FCompletionRun_Resume::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Failed));
@@ -202,7 +202,7 @@ bool FCompletionRun_Resume::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Success, "KismetAI.CompletionEvidenceRun.SuccessAndSamples", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Success, "KismetAI.CompletionEvidenceRun.SuccessAndSamples", CompletionEvidenceTestFlags)
 bool FCompletionRun_Success::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved));
@@ -214,7 +214,7 @@ bool FCompletionRun_Success::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_ResumeReadOnly, "KismetAI.CompletionEvidenceRun.ResumeReadOnlyDoesNotCompileEarlierEdit", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_ResumeReadOnly, "KismetAI.CompletionEvidenceRun.ResumeReadOnlyDoesNotCompileEarlierEdit", CompletionEvidenceTestFlags)
 bool FCompletionRun_ResumeReadOnly::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved, EKismetAICompileStatus::NotRun));
@@ -228,7 +228,7 @@ bool FCompletionRun_ResumeReadOnly::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_AllWritesLost, "KismetAI.CompletionEvidenceRun.LostTerminalPreservesUncertainty", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_AllWritesLost, "KismetAI.CompletionEvidenceRun.LostTerminalPreservesUncertainty", CompletionEvidenceTestFlags)
 bool FCompletionRun_AllWritesLost::RunTest(const FString& Parameters)
 {
 	AddExpectedError(TEXT("Session journal write failed"), EAutomationExpectedErrorFlags::Contains, 1);
@@ -242,7 +242,7 @@ bool FCompletionRun_AllWritesLost::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Budget, "KismetAI.CompletionEvidenceRun.VerificationBudgetEndsPartial", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Budget, "KismetAI.CompletionEvidenceRun.VerificationBudgetEndsPartial", CompletionEvidenceTestFlags)
 bool FCompletionRun_Budget::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved, EKismetAICompileStatus::NotRun));
@@ -255,7 +255,7 @@ bool FCompletionRun_Budget::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Untyped, "KismetAI.CompletionEvidenceRun.UntypedMutationCannotClaimCompletion", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Untyped, "KismetAI.CompletionEvidenceRun.UntypedMutationCannotClaimCompletion", CompletionEvidenceTestFlags)
 bool FCompletionRun_Untyped::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved).ToModelString());
