@@ -377,7 +377,7 @@ bool FTelemetry_Activation_Projection::RunTest(const FString& Parameters)
 	}
 
 	for (const TCHAR* Code : { TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"),
-		TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key") })
+		TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key"), TEXT("unknown_model") })
 	{
 		const TSharedPtr<FJsonObject> Projected = ProjectEvent(TEXT("run_blocked"), TEXT("failure_code"), Code);
 		TestEqual(FString::Printf(TEXT("run_blocked keeps its type for %s"), Code),

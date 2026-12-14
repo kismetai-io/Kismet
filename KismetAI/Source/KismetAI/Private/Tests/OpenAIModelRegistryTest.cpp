@@ -3,6 +3,7 @@
 
 #include "KismetAIAgent.h"
 #include "KismetAILLMProvider.h"
+#include "KismetAIModelCatalog.h"
 #include "Misc/AutomationTest.h"
 
 constexpr auto OpenAIRegistryTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
@@ -236,9 +237,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOpenAIRegistry_Alias_Gpt5,
 	OpenAIRegistryTestFlags)
 bool FOpenAIRegistry_Alias_Gpt5::RunTest(const FString& Parameters)
 {
-	TestEqual(TEXT("gpt5 alias resolves to gpt-5"),
-		FKismetAIAgent::ResolveModelAlias(TEXT("gpt5")),
-		FString(TEXT("gpt-5")));
+	// Retired 2026-12-13: OpenAI's model list no longer names gpt-5. The id
+	// no longer resolves (a run is refused), but its capabilities stay.
+	TestTrue(TEXT("retired gpt5 no longer resolves"),
+		FKismetAIAgent::ResolveModelAlias(TEXT("gpt5")).IsEmpty());
+	TestNotNull(TEXT("retired gpt-5 keeps its catalog entry"),
+		FKismetAIModelCatalog::Get().Find(TEXT("gpt-5")));
 	return true;
 }
 
@@ -247,9 +251,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOpenAIRegistry_Alias_Gpt5Mini,
 	OpenAIRegistryTestFlags)
 bool FOpenAIRegistry_Alias_Gpt5Mini::RunTest(const FString& Parameters)
 {
-	TestEqual(TEXT("gpt5-mini alias resolves to gpt-5-mini"),
-		FKismetAIAgent::ResolveModelAlias(TEXT("gpt5-mini")),
-		FString(TEXT("gpt-5-mini")));
+	// Retired 2026-12-13: OpenAI's model list no longer names gpt-5-mini. The id
+	// no longer resolves (a run is refused), but its capabilities stay.
+	TestTrue(TEXT("retired gpt5-mini no longer resolves"),
+		FKismetAIAgent::ResolveModelAlias(TEXT("gpt5-mini")).IsEmpty());
+	TestNotNull(TEXT("retired gpt-5-mini keeps its catalog entry"),
+		FKismetAIModelCatalog::Get().Find(TEXT("gpt-5-mini")));
 	return true;
 }
 
@@ -258,9 +265,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOpenAIRegistry_Alias_O4Mini,
 	OpenAIRegistryTestFlags)
 bool FOpenAIRegistry_Alias_O4Mini::RunTest(const FString& Parameters)
 {
-	TestEqual(TEXT("o4-mini alias resolves to o4-mini"),
-		FKismetAIAgent::ResolveModelAlias(TEXT("o4-mini")),
-		FString(TEXT("o4-mini")));
+	// Retired 2026-12-13: OpenAI's model list no longer names o4-mini. The id
+	// no longer resolves (a run is refused), but its capabilities stay.
+	TestTrue(TEXT("retired o4-mini no longer resolves"),
+		FKismetAIAgent::ResolveModelAlias(TEXT("o4-mini")).IsEmpty());
+	TestNotNull(TEXT("retired o4-mini keeps its catalog entry"),
+		FKismetAIModelCatalog::Get().Find(TEXT("o4-mini")));
 	return true;
 }
 
@@ -270,9 +280,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOpenAIRegistry_Alias_FullIdPassthrough,
 bool FOpenAIRegistry_Alias_FullIdPassthrough::RunTest(const FString& Parameters)
 {
 	// Full canonical model ID passed directly — should be returned as-is
-	TestEqual(TEXT("gpt-5 full id passthrough"),
-		FKismetAIAgent::ResolveModelAlias(TEXT("gpt-5")),
-		FString(TEXT("gpt-5")));
+	// Retired 2026-12-13: OpenAI's model list no longer names gpt-5. The id
+	// no longer resolves (a run is refused), but its capabilities stay.
+	TestTrue(TEXT("retired gpt-5 no longer resolves"),
+		FKismetAIAgent::ResolveModelAlias(TEXT("gpt-5")).IsEmpty());
+	TestNotNull(TEXT("retired gpt-5 keeps its catalog entry"),
+		FKismetAIModelCatalog::Get().Find(TEXT("gpt-5")));
 	return true;
 }
 
@@ -281,9 +294,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOpenAIRegistry_Alias_O3Passthrough,
 	OpenAIRegistryTestFlags)
 bool FOpenAIRegistry_Alias_O3Passthrough::RunTest(const FString& Parameters)
 {
-	TestEqual(TEXT("o3 full id passthrough"),
-		FKismetAIAgent::ResolveModelAlias(TEXT("o3")),
-		FString(TEXT("o3")));
+	// Retired 2026-12-13: OpenAI's model list no longer names o3. The id
+	// no longer resolves (a run is refused), but its capabilities stay.
+	TestTrue(TEXT("retired o3 no longer resolves"),
+		FKismetAIAgent::ResolveModelAlias(TEXT("o3")).IsEmpty());
+	TestNotNull(TEXT("retired o3 keeps its catalog entry"),
+		FKismetAIModelCatalog::Get().Find(TEXT("o3")));
 	return true;
 }
 

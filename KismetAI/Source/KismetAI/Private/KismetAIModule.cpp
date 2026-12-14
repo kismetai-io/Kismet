@@ -611,6 +611,7 @@ void FKismetAIModule::StartupModule()
 		if (!Resolved.IsEmpty())
 		{
 			AgentConfig.Model = Resolved;
+			AgentConfig.ModelIdSource = TEXT("env");
 			KISMETAI_LOG(LogKismetAI, Log, TEXT("Eval model override: KISMETAI_EVAL_MODEL=%s resolved to %s"),
 				*EvalModelEnv, *Resolved);
 		}
@@ -838,15 +839,23 @@ void FKismetAIModule::LoadSettings()
 		if (!Resolved.IsEmpty())
 		{
 			AgentConfig.Model = Resolved;
-		}
-		else if (Chosen && Chosen->bCustomModels)
-		{
-			// Local runtimes, OpenRouter and custom endpoints take any model id.
-			AgentConfig.Model = Model;
+			AgentConfig.ModelIdSource = Resolved.Equals(Model.TrimStartAndEnd(), ESearchCase::IgnoreCase)
+				? TEXT("settings") : TEXT("alias");
 		}
 		else
 		{
-			KISMETAI_LOG(LogKismetAI, Warning, TEXT("Unknown model '%s' in settings.json, using default"), *Model);
+			// Keep the user's id. Local runtimes, OpenRouter and custom endpoints
+			// take any id; a live-listed model may resolve once its provider's
+			// list loads. Admission refuses an id that still does not resolve on
+			// a fixed-catalog provider (unknown_model) instead of sending the
+			// default model to that provider.
+			AgentConfig.Model = Model.TrimStartAndEnd();
+			AgentConfig.ModelIdSource = TEXT("settings");
+			if (!(Chosen && Chosen->bCustomModels))
+			{
+				KISMETAI_LOG(LogKismetAI, Warning,
+					TEXT("Model '%s' in settings.json is not in the model catalog; runs are refused until it resolves or another model is picked"), *Model);
+			}
 		}
 	}
 

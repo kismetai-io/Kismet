@@ -741,6 +741,12 @@ EModelCallResult FKismetAIAgent::ClassifyCallOutcome(
 	{
 		return EModelCallResult::NetworkUnreachable;
 	}
+	// A failed TLS handshake or certificate check repeats until the network
+	// changes (an intercepting proxy, VPN or antivirus): one quick retry only.
+	if (KismetAIApiFailure::IsTlsExit(ExitCode) && ResponseCode == 0)
+	{
+		return EModelCallResult::NetworkUnreachable;
+	}
 
 	// curl failed before getting an HTTP response (DNS, SSL, connect timeout,
 	// read timeout). Treat as transient and retry.
@@ -4095,6 +4101,11 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		P.ClientRunId = TelemetryRunId;
 		P.StartedAt = TelemetryRunStartedAt;
 		P.Model = Config.Model;
+		P.ModelIdSource = Config.ModelIdSource;
+		if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("KismetAI")))
+		{
+			P.PluginVersion = Plugin->GetDescriptor().VersionName;
+		}
 		P.SessionId = CurrentSessionId;
 		P.InitialPrompt = UserMessage;
 		P.ProjectName = FApp::GetProjectName();

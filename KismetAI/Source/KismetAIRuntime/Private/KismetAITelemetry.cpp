@@ -581,6 +581,8 @@ void KismetAITelemetry::ReportRunStarted(const FRunStartPayload& P)
 	Body->SetStringField(TEXT("client_run_id"), P.ClientRunId);
 	Body->SetStringField(TEXT("started_at"), P.StartedAt.ToIso8601());
 	Body->SetStringField(TEXT("model"), P.Model);
+	if (!P.ModelIdSource.IsEmpty()) Body->SetStringField(TEXT("model_id_source"), P.ModelIdSource);
+	if (!P.PluginVersion.IsEmpty()) Body->SetStringField(TEXT("plugin_version"), P.PluginVersion);
 	Body->SetStringField(TEXT("session_id"), P.SessionId);
 	Body->SetStringField(TEXT("initial_prompt"), P.InitialPrompt.Left(4000));
 	Body->SetStringField(TEXT("project_name"), HashProjectName(P.ProjectName));

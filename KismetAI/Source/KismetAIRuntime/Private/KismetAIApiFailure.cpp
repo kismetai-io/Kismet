@@ -14,7 +14,7 @@ namespace
 		static const TSet<FString> Set = {
 			TEXT("unsupported_provider"), TEXT("invalid_model_policy"), TEXT("transport_scratch_unavailable"),
 			TEXT("local_server_unreachable"), TEXT("tools_unsupported"), TEXT("malformed_tool_arguments"),
-			TEXT("incomplete_stream"), TEXT("empty_response"), TEXT("output_truncated"),
+			TEXT("incomplete_stream"), TEXT("empty_response"), TEXT("output_truncated"), TEXT("non_stream_response"),
 			TEXT("context_compaction_failed"), TEXT("run_budget_exhausted"), TEXT("run_budget_unavailable")};
 		return Set;
 	}
@@ -55,7 +55,7 @@ namespace
 			TEXT("not loaded"), TEXT("no models loaded")});
 	}
 
-	bool IsTlsExit(int32 ExitCode)
+	bool IsTlsExitCode(int32 ExitCode)
 	{
 		switch (ExitCode)
 		{
@@ -170,7 +170,7 @@ namespace KismetAIApiFailure
 		if (ExitCode == 28) return TEXT("network_timeout");
 		if (ExitCode == 5 || ExitCode == 6) return TEXT("dns_failure");
 		if (ExitCode == 7) return TEXT("connection_failed");
-		if (IsTlsExit(ExitCode)) return TEXT("tls_error");
+		if (IsTlsExitCode(ExitCode)) return TEXT("tls_error");
 		if (ExitCode == 16 || ExitCode == 18 || ExitCode == 52 || ExitCode == 55 || ExitCode == 56 || ExitCode == 92)
 		{
 			return TEXT("connection_lost");
@@ -183,7 +183,7 @@ namespace KismetAIApiFailure
 		if (!bExecOk) return StagePreRequest;
 		if (ResponseCode <= 0)
 		{
-			if (ExitCode == 5 || ExitCode == 6 || ExitCode == 7 || IsTlsExit(ExitCode)) return StageConnect;
+			if (ExitCode == 5 || ExitCode == 6 || ExitCode == 7 || IsTlsExitCode(ExitCode)) return StageConnect;
 			if (ExitCode != 0 && ConnectSeconds == 0.0) return StageConnect;
 			if (ConnectSeconds > 0.0) return StageAwaitingResponse;
 			return Unknown;
@@ -213,6 +213,56 @@ namespace KismetAIApiFailure
 	{
 		if (Outcome.FailureReason.IsEmpty()) return ReasonForError(Outcome.ErrorType, Outcome.ErrorMessage);
 		return Reasons().Contains(Outcome.FailureReason) ? Outcome.FailureReason : FString(Unknown);
+	}
+
+	bool IsTlsExit(int32 ExitCode)
+	{
+		return IsTlsExitCode(ExitCode);
+	}
+
+	FString TransportMessage(int32 ExitCode, int32 ResponseCode)
+	{
+		const FString Reason = ReasonForCurlExit(ExitCode);
+		if (ResponseCode == 200)
+		{
+			if (Reason == TEXT("network_timeout"))
+			{
+				return TEXT("The model provider stopped sending its response and the request timed out. No partial tool calls were executed.");
+			}
+			return TEXT("The connection to the model provider dropped in the middle of its response. No partial tool calls were executed.");
+		}
+		if (Reason == TEXT("network_timeout"))
+		{
+			return TEXT("The model provider did not answer before the request timed out. Check your connection, or try again later.");
+		}
+		if (Reason == TEXT("dns_failure"))
+		{
+			return TEXT("Could not resolve the model provider's address. Check the base URL and your connection.");
+		}
+		if (Reason == TEXT("tls_error"))
+		{
+			return TEXT("The secure (TLS) connection to the model provider failed. A proxy, VPN, antivirus or custom certificate on this machine may be intercepting HTTPS.");
+		}
+		if (Reason == TEXT("connection_lost"))
+		{
+			return TEXT("The connection to the model provider dropped before it answered. Check your connection, then try again.");
+		}
+		return TEXT("Could not connect to the selected model provider. Check its address and your connection.");
+	}
+
+	int32 MaxRetriesFor(const FModelCallOutcome& Outcome, int32 ConfiguredMax)
+	{
+		const int32 Capped = FMath::Min(1, ConfiguredMax);
+		const FString Reason = ReasonForOutcome(Outcome);
+		if (Reason == TEXT("rate_limited") || Reason == TEXT("overloaded") || Reason == TEXT("provider_internal_error"))
+		{
+			return ConfiguredMax;
+		}
+		if (Reason == TEXT("tls_error") || Reason == TEXT("network_timeout") || Outcome.FailureStage == StageStream)
+		{
+			return Capped;
+		}
+		return ConfiguredMax;
 	}
 
 	FString ApiTypeName(EKismetAIWireProtocol Protocol)
