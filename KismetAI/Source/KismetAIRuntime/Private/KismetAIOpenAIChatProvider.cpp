@@ -682,6 +682,15 @@ void FOpenAIChatProvider::ParseErrorBody(
 	{
 		Outcome.ErrorType = Type;
 	}
+	else
+	{
+		// Google: {"error":{"code":400,"message","status":"INVALID_ARGUMENT"}}.
+		FString Status;
+		if (ErrorObj->TryGetStringField(TEXT("status"), Status) && !Status.IsEmpty())
+		{
+			Outcome.ErrorType = Status.ToLower();
+		}
+	}
 
 	if (KismetAIModelsApi::IsToolsUnsupportedMessage(Outcome.ErrorMessage))
 	{

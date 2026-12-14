@@ -312,7 +312,12 @@ bool FKismetAIHttpTransport::Start(uint32 Port, const FString& BindAddress)
 	Listener = Subsystem->CreateSocket(NAME_Stream, TEXT("KismetBoundedHttp"), Address->GetProtocolType());
 	if (!Listener || !Listener->SetNonBlocking(true) || !Listener->Bind(*Address) || !Listener->Listen(MaxConnections))
 	{
-		UE_LOG(LogKismetAIHttpTransport, Error, TEXT("HttpListener unable to bind to %s:%u"), *BindAddress, Port);
+		// Log, not Error: the caller decides what a failed bind means. The
+		// module retries a busy port every 2 seconds for 120 seconds and
+		// reports the wait once (Warning) and a final failure once (Error);
+		// an Error here on every attempt reached telemetry as ~60 log_error
+		// events per editor start whenever port 8323 was taken.
+		UE_LOG(LogKismetAIHttpTransport, Log, TEXT("HttpListener unable to bind to %s:%u"), *BindAddress, Port);
 		KismetAIHttpTransportPrivate::CloseSocket(Listener);
 		return false;
 	}

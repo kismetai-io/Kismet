@@ -140,11 +140,13 @@ private:
 				// Empty line = event dispatch boundary
 				DispatchEvent();
 			}
-			else if (Line.StartsWith(TEXT("event: ")))
+			else if (Line.StartsWith(TEXT("event:")))
 			{
-				CurrentEventType = Line.Mid(7);
+				// The SSE spec makes the space after the colon optional; some
+				// OpenAI-compatible servers and proxies send "event:x" and "data:{".
+				CurrentEventType = FieldValue(Line, 6);
 			}
-			else if (Line.StartsWith(TEXT("data: ")))
+			else if (Line.StartsWith(TEXT("data:")))
 			{
 				// SSE spec: multiple data lines are joined with \n
 				if (!CurrentDataLine.IsEmpty())
@@ -153,7 +155,7 @@ private:
 				}
 				// Anthropic SSE pads data lines with trailing whitespace and
 				// sometimes extra braces. Trim to get valid JSON.
-				FString DataContent = Line.Mid(6).TrimEnd();
+				FString DataContent = FieldValue(Line, 5).TrimEnd();
 				CurrentDataLine.Append(DataContent);
 			}
 			else if (Line[0] == TEXT(':'))
@@ -163,7 +165,27 @@ private:
 		}
 	}
 
+	// The value after "field:", without the one optional leading space.
+	static FString FieldValue(const FString& Line, int32 ColonEnd)
+	{
+		return Line.Mid(Line.Len() > ColonEnd && Line[ColonEnd] == TEXT(' ') ? ColonEnd + 1 : ColonEnd);
+	}
+
 public:
+	// End of the byte stream. A server that closes the connection right after
+	// its last "data:" line, without the blank line that ends an event, would
+	// otherwise lose that event, and with it the terminal event that marks
+	// the stream complete. Dispatches whatever event is still being assembled.
+	void Flush()
+	{
+		if (!PendingBytes.IsEmpty())
+		{
+			const uint8 Newline = '\n';
+			Feed(&Newline, 1);
+		}
+		DispatchEvent();
+	}
+
 	// Extract the first top-level JSON object from a data line.
 	// Anthropic SSE pads lines with trailing spaces and extra braces
 	// (e.g., '{"type":"message_start",...}}        }')
