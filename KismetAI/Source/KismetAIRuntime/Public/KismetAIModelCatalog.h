@@ -78,6 +78,9 @@ struct KISMETAIRUNTIME_API FKismetAIModelEntry
 	FString Tier;                    // picker group
 	bool bInPicker = false;
 	bool bPatternOnly = false;
+	// "retired" in models.json: the date the provider's list stopped naming
+	// this id. Find() still returns the entry; Resolve() does not.
+	FString RetiredOn;
 	FString RecommendedEffort;
 	int32 ContextWindow = 200000;
 	int32 MaxOutputTokens = 0;       // 0 = unknown
@@ -126,8 +129,9 @@ public:
 	// A -1m suffix cannot enlarge a named model beyond its declared capacity.
 	bool IsKnownContextSuffix(const FString& ModelName) const;
 
-	// Alias or full id -> the id to send. Pattern matches do not count: an
-	// unrecognised name returns empty, as ResolveModelAlias always has.
+	// Alias or full id -> the id to send. Pattern matches and retired entries
+	// do not count: an unrecognised name returns empty, as ResolveModelAlias
+	// always has.
 	FString Resolve(const FString& AliasOrId) const;
 
 	const FKismetAIModelEntry& GetDefaults() const { return Defaults; }

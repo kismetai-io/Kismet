@@ -90,12 +90,37 @@ namespace KismetAIDiagnosticsInternal
 		return true;
 	}
 
+	// A UE log category of this plugin (LogKismetAI*), as the log forwarder
+	// reports it on log_warning/log_error. Category names are code identifiers,
+	// never user text, and tell the noisy sources apart.
+	bool LogCategory(const FString& Value)
+	{
+		if (Value.Len() > 64 || !Value.StartsWith(TEXT("LogKismetAI"), ESearchCase::CaseSensitive)) return false;
+		for (const TCHAR Char : Value)
+		{
+			if (Char > 127 || !(FChar::IsAlnum(Char) || Char == '_')) return false;
+		}
+		return true;
+	}
+
+	// Where a refused run was asked for (run_blocked entry_point).
+	bool RunEntryPoint(const FString& Value)
+	{
+		return Value == TEXT("panel") || Value == TEXT("http");
+	}
+
 	// Labels with their own closed vocabulary (api_error), checked per key.
 	const TSet<FString>* ClosedLabel(const FString& Key)
 	{
 		if (Key == TEXT("failure_stage")) return &KismetAIApiFailure::Stages();
 		if (Key == TEXT("failure_reason")) return &KismetAIApiFailure::Reasons();
 		if (Key == TEXT("api_type")) return &KismetAIApiFailure::ApiTypes();
+		if (Key == TEXT("model_id_source"))
+		{
+			// FKismetAIAgentConfig::ModelIdSource
+			static const TSet<FString> Sources = {TEXT("default"), TEXT("settings"), TEXT("alias"), TEXT("picker"), TEXT("plan"), TEXT("custom"), TEXT("env")};
+			return &Sources;
+		}
 		return nullptr;
 	}
 
@@ -121,6 +146,8 @@ namespace KismetAIDiagnosticsInternal
 			TEXT("user_message"), TEXT("assistant_message"), TEXT("tool_result_message"), TEXT("tool_call"), TEXT("model_attempt"), TEXT("context_compaction"), TEXT("session_meta"), TEXT("session_header"), TEXT("mutation_intent"), TEXT("mutation_reconciliation"), TEXT("run_budget"),
 			TEXT("attempt_start"), TEXT("attempt_end"), TEXT("done"), TEXT("error"), TEXT("plugin_loaded"), TEXT("plugin_unloaded"), TEXT("api_error"), TEXT("log_warning"), TEXT("log_error"), TEXT("compile_error"), TEXT("t3d_inject_error"), TEXT("editor_map_opened"),
 			TEXT("completed"), TEXT("complete"), TEXT("failed"), TEXT("cancelled"), TEXT("aborted"), TEXT("interrupted"), TEXT("uncertain"), TEXT("partial"), TEXT("succeeded"), TEXT("short_circuited"), TEXT("not_started"), TEXT("not_run"), TEXT("not_requested"), TEXT("saved"), TEXT("restored"), TEXT("partially_restored"), TEXT("restore_failed"), TEXT("not_tracked"), TEXT("committed"), TEXT("nothing_to_compact"),
+			// A run whose outcome never arrived (runs/end replayed after an editor exit or crash).
+			TEXT("abandoned"),
 			TEXT("preparing"), TEXT("waiting_for_model"), TEXT("executing_tools"), TEXT("committing"), TEXT("projecting_context"), TEXT("waiting_for_user"), TEXT("cancelling"), TEXT("finishing"), TEXT("finished"), TEXT("idle"), TEXT("prepare"), TEXT("model_wait"), TEXT("tools"), TEXT("commit"), TEXT("context_projection"),
 			TEXT("end_turn"), TEXT("max_tokens"), TEXT("tool_use"), TEXT("stop"), TEXT("length"), TEXT("max_steps"), TEXT("stop_sequence"), TEXT("pause_turn"), TEXT("refusal"), TEXT("plan_ready"),
 			TEXT("reported"), TEXT("provider_reported"), TEXT("estimated"), TEXT("unavailable"), TEXT("attempt"), TEXT("request"), TEXT("user"), TEXT("assistant"), TEXT("tool_result"), TEXT("system"), TEXT("warning"), TEXT("microcompact"), TEXT("summarize"),
@@ -131,7 +158,7 @@ namespace KismetAIDiagnosticsInternal
 			TEXT("opencode-go"), TEXT("opencode-go-anthropic"), TEXT("kimi-coding"), TEXT("zai-coding"), TEXT("zai-coding-cn"), TEXT("qwen-token-plan"), TEXT("qwen-token-plan-cn"), TEXT("qwen-token-plan-individual"), TEXT("qwen-token-plan-individual-cn"), TEXT("xiaomi-token-plan-ams"), TEXT("xiaomi-token-plan-sgp"), TEXT("xiaomi-token-plan-cn"), TEXT("openai-codex"), TEXT("github-copilot"), TEXT("xai"), TEXT("meta"),
 			// Refused session resumes and their journal guard (run stop reasons).
 			TEXT("unsupported_session_version"), TEXT("session_journal_missing"), TEXT("session_journal_unreadable"), TEXT("session_journal_already_exists"),
-			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key"),
+			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key"), TEXT("unknown_model"),
 			// Update funnel: event types, prompt sources, version-change outcome and source,
 			// and FKismetAIUpdater::FailureCodes().
 			TEXT("update_available_shown"), TEXT("update_accepted"), TEXT("update_dismissed"), TEXT("update_installed"), TEXT("update_failed"), TEXT("plugin_version_changed"),
@@ -173,6 +200,8 @@ namespace KismetAIDiagnosticsInternal
 				if (Timestamps.Contains(Key) && Timestamp(Text, Canonical)) Out->SetStringField(Key, Canonical);
 				else if (Key == TEXT("model") && ModelIdentifier(Text)) Out->SetStringField(Key, Text);
 				else if ((Key == TEXT("plugin_version") || Key == TEXT("previous_version") || Key == TEXT("latest_version")) && PluginVersion(Text)) Out->SetStringField(Key, Text);
+				else if (Key == TEXT("category") && LogCategory(Text)) Out->SetStringField(Key, Text);
+				else if (Key == TEXT("entry_point") && RunEntryPoint(Text)) Out->SetStringField(Key, Text);
 				else if (const TSet<FString>* Closed = ClosedLabel(Key)) { if (Closed->Contains(Text)) Out->SetStringField(Key, Text); }
 				else if ((Ids.Contains(Key) && Identity(Text)) || AllowsLabel(Key, Text)
 					|| ((Key == TEXT("tool") || Key == TEXT("tool_name")) && FKismetAIToolRegistry::Find(Text))) Out->SetStringField(Key, Text);

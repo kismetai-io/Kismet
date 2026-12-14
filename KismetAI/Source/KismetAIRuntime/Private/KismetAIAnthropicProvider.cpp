@@ -44,7 +44,12 @@ bool FAnthropicStreamStateAdapter::ProcessEvent(
 	const TSharedPtr<FJsonObject>& Data,
 	FString& OutDelta)
 {
-	if (EventType == TEXT("error") && Data.IsValid())
+	// Anthropic names each event twice: the SSE "event:" line and the "type"
+	// field of its data. Some compatible servers and proxies send only the
+	// data line; without this fallback every event of such a stream was
+	// ignored and a healthy 200 response failed as an incomplete stream.
+	const FString ResolvedType = KismetAIProviderCodec::EventTypeOf(EventType, Data);
+	if (ResolvedType == TEXT("error") && Data.IsValid())
 	{
 		bStreamError = true;
 		const TSharedPtr<FJsonObject>* Error;
@@ -58,7 +63,7 @@ bool FAnthropicStreamStateAdapter::ProcessEvent(
 	// Reconstruct FKismetAISSEEvent from the decomposed type + data
 	// (the SSE loop in CallLLMOnce already parsed these from the raw stream).
 	FKismetAISSEEvent Event;
-	Event.EventType = EventType;
+	Event.EventType = ResolvedType;
 	Event.Data = Data;
 
 	return Inner.ProcessEvent(Event, OutDelta);
