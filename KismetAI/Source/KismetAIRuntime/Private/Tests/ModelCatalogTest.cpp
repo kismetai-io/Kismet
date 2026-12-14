@@ -99,11 +99,13 @@ bool FModelCatalog_NewLineupIsListed::RunTest(const FString& Parameters)
 		Listed.Add(Entry->Id);
 	}
 	for (const TCHAR* Id : { TEXT("claude-opus-5-5"), TEXT("claude-fable-5-2"), TEXT("claude-sonnet-5-5"),
-		TEXT("claude-haiku-5-5"), TEXT("gpt-6-astra"), TEXT("gpt-6.1-sol"), TEXT("gpt-6.1-terra"), TEXT("gpt-6-luna") })
+		TEXT("claude-haiku-5-5"), TEXT("gpt-6.3-astra"), TEXT("gpt-6.2-sol"), TEXT("gpt-6.1-terra"), TEXT("gpt-6-luna"),
+		TEXT("gemini-4-carbon"), TEXT("gemini-4-neon"), TEXT("gemini-4-hydrogen"), TEXT("MiniMax-M4") })
 	{
 		TestTrue(FString::Printf(TEXT("%s is in the picker"), Id), Listed.Contains(Id));
 	}
-	for (const TCHAR* Id : { TEXT("claude-fable-5-1"), TEXT("claude-opus-4-8"), TEXT("claude-sonnet-4-6"), TEXT("claude-haiku-4-5-20251001"), TEXT("gpt-5.5") })
+	for (const TCHAR* Id : { TEXT("claude-fable-5-1"), TEXT("claude-opus-4-8"), TEXT("claude-sonnet-4-6"), TEXT("claude-haiku-4-5-20251001"), TEXT("gpt-5.5"),
+		TEXT("gpt-6-astra"), TEXT("gpt-6.2-astra"), TEXT("gpt-6.1-sol"), TEXT("gpt-6-sol"), TEXT("gemini-4-argon"), TEXT("claude-mythos-5-2") })
 	{
 		TestFalse(FString::Printf(TEXT("%s is no longer a picker row"), Id), Listed.Contains(Id));
 		TestEqual(FString::Printf(TEXT("%s still resolves for saved settings"), Id),
@@ -112,6 +114,14 @@ bool FModelCatalog_NewLineupIsListed::RunTest(const FString& Parameters)
 	TestEqual(TEXT("opus -> Opus 5.5"), FKismetAIAgent::ResolveModelAlias(TEXT("opus")), FString(TEXT("claude-opus-5-5")));
 	TestEqual(TEXT("sonnet -> Sonnet 5.5"), FKismetAIAgent::ResolveModelAlias(TEXT("sonnet")), FString(TEXT("claude-sonnet-5-5")));
 	TestEqual(TEXT("haiku -> Haiku 5.5"), FKismetAIAgent::ResolveModelAlias(TEXT("haiku")), FString(TEXT("claude-haiku-5-5")));
+	TestEqual(TEXT("astra -> GPT-6.3 Astra"), FKismetAIAgent::ResolveModelAlias(TEXT("astra")), FString(TEXT("gpt-6.3-astra")));
+	TestEqual(TEXT("sol -> GPT-6.2 Sol"), FKismetAIAgent::ResolveModelAlias(TEXT("sol")), FString(TEXT("gpt-6.2-sol")));
+	TestEqual(TEXT("gemini -> Gemini 4 Carbon"), FKismetAIAgent::ResolveModelAlias(TEXT("gemini")), FString(TEXT("gemini-4-carbon")));
+	TestEqual(TEXT("argon still names Argon"), FKismetAIAgent::ResolveModelAlias(TEXT("argon")), FString(TEXT("gemini-4-argon")));
+	TestEqual(TEXT("gpt-6-sol is its own model"), FKismetAIAgent::ResolveModelAlias(TEXT("gpt-6-sol")), FString(TEXT("gpt-6-sol")));
+	TestEqual(TEXT("mythos stays on Mythos 5"), FKismetAIAgent::ResolveModelAlias(TEXT("mythos")), FString(TEXT("claude-mythos-5")));
+	TestEqual(TEXT("mythos-5.2 -> Mythos 5.2"), FKismetAIAgent::ResolveModelAlias(TEXT("mythos-5.2")), FString(TEXT("claude-mythos-5-2")));
+	TestEqual(TEXT("minimax stays on M3"), FKismetAIAgent::ResolveModelAlias(TEXT("minimax")), FString(TEXT("MiniMax-M3")));
 	TestEqual(TEXT("default model is Opus 5.5"), FKismetAIAgentConfig().Model, FString(TEXT("claude-opus-5-5")));
 	return true;
 }
@@ -224,6 +234,17 @@ bool FModelCatalog_CurrentPrices::RunTest(const FString& Parameters)
 	TestEqual(TEXT("GPT-6.1 Sol >272K input"), FKismetAIAgent::GetModelCost(TEXT("gpt-6.1-sol"), false, 300000).InputPerMillion, 4.0);
 	TestEqual(TEXT("GPT-6 Astra fast output"), FKismetAIAgent::GetModelCost(TEXT("gpt-6-astra"), true).OutputPerMillion, 100.0);
 	TestEqual(TEXT("OpenAI has no cache-write charge"), FKismetAIAgent::GetModelCost(TEXT("gpt-6-luna")).CacheWritePerMillion, 0.0);
+	TestEqual(TEXT("GPT-6.3 Astra input"), FKismetAIAgent::GetModelCost(TEXT("gpt-6.3-astra")).InputPerMillion, 8.0);
+	TestEqual(TEXT("GPT-6.3 Astra >272K output"), FKismetAIAgent::GetModelCost(TEXT("gpt-6.3-astra"), false, 300000).OutputPerMillion, 60.0);
+	TestEqual(TEXT("GPT-6.3 Astra fast output"), FKismetAIAgent::GetModelCost(TEXT("gpt-6.3-astra"), true).OutputPerMillion, 80.0);
+	TestEqual(TEXT("GPT-6.2 Sol cache read"), FKismetAIAgent::GetModelCost(TEXT("gpt-6.2-sol")).CacheReadPerMillion, 0.1);
+	TestEqual(TEXT("GPT-6 Sol cache read"), FKismetAIAgent::GetModelCost(TEXT("gpt-6-sol")).CacheReadPerMillion, 0.2);
+	TestEqual(TEXT("Gemini 4 Neon output"), FKismetAIAgent::GetModelCost(TEXT("gemini-4-neon")).OutputPerMillion, 15.0);
+	TestEqual(TEXT("Gemini 4 Hydrogen input"), FKismetAIAgent::GetModelCost(TEXT("gemini-4-hydrogen")).InputPerMillion, 1.5);
+	TestEqual(TEXT("Gemini 4 Carbon matches Argon"), FKismetAIAgent::GetModelCost(TEXT("gemini-4-carbon")).OutputPerMillion,
+		FKismetAIAgent::GetModelCost(TEXT("gemini-4-argon")).OutputPerMillion);
+	TestEqual(TEXT("Mythos 5.2 output"), FKismetAIAgent::GetModelCost(TEXT("claude-mythos-5-2")).OutputPerMillion, 40.0);
+	TestEqual(TEXT("MiniMax M4 output"), FKismetAIAgent::GetModelCost(TEXT("MiniMax-M4")).OutputPerMillion, 3.1);
 	return true;
 }
 
@@ -257,11 +278,14 @@ bool FModelCatalog_ArgonPrices::RunTest(const FString& Parameters)
 	Config.ProviderKeys.Add(TEXT("openrouter"), TEXT("test-key"));
 	Config.bProviderEnvironmentResolved = true;
 
-	const TCHAR* ModelId = TEXT("google/gemini-4-argon");
+	// Argon is deprecated and hidden, so it keeps its bundled fallback; the live
+	// refresh only updates curated picker rows, checked below on Carbon.
+	const TCHAR* ArgonId = TEXT("google/gemini-4-argon");
+	const TCHAR* ModelId = TEXT("google/gemini-4-carbon");
 	Registry.RefreshProvider(Config, *OpenRouter);
 	const TOptional<FKismetAIProviderModelState> Unavailable = Registry.GetState(OpenRouter->Id);
 	TestTrue(TEXT("Models API was unreachable"), Unavailable.IsSet() && !Unavailable->bReachable && !Unavailable->bLive);
-	const FKismetAIModelEntry* Fallback = Catalog.Find(ModelId);
+	const FKismetAIModelEntry* Fallback = Catalog.Find(ArgonId);
 	if (!TestNotNull(TEXT("Argon resolves after an unavailable refresh"), Fallback)) return false;
 	TestEqual(TEXT("OpenRouter fallback input"), Fallback->Price.Input, 4.0);
 	TestEqual(TEXT("OpenRouter fallback output"), Fallback->Price.Output, 20.0);
@@ -269,7 +293,7 @@ bool FModelCatalog_ArgonPrices::RunTest(const FString& Parameters)
 	TestEqual(TEXT("OpenRouter fallback cache write"), Fallback->Price.CacheWrite, 0.375);
 
 	Fetcher->On(TEXT("https://openrouter.ai/api/v1/models"), 200, TEXT(R"({"data":[{
-		"id":"google/gemini-4-argon","name":"Google: Gemini 4 Argon",
+		"id":"google/gemini-4-carbon","name":"Google: Gemini 4 Carbon",
 		"pricing":{"prompt":"0.000003","completion":"0.000015",
 		"input_cache_read":"0.00000015","input_cache_write":"0.00000025"}
 	}]})"));
@@ -277,11 +301,13 @@ bool FModelCatalog_ArgonPrices::RunTest(const FString& Parameters)
 	const TOptional<FKismetAIProviderModelState> Refreshed = Registry.GetState(OpenRouter->Id);
 	TestTrue(TEXT("Models API refresh succeeded"), Refreshed.IsSet() && Refreshed->bLive);
 	const FKismetAIModelEntry* Live = Catalog.Find(ModelId);
-	if (!TestNotNull(TEXT("Argon resolves after a successful refresh"), Live)) return false;
+	if (!TestNotNull(TEXT("Carbon resolves after a successful refresh"), Live)) return false;
 	TestEqual(TEXT("OpenRouter live input"), Live->Price.Input, 3.0, 1e-9);
 	TestEqual(TEXT("OpenRouter live output"), Live->Price.Output, 15.0, 1e-9);
 	TestEqual(TEXT("OpenRouter live cache read"), Live->Price.CacheRead, 0.15, 1e-9);
 	TestEqual(TEXT("OpenRouter live cache write"), Live->Price.CacheWrite, 0.25, 1e-9);
+	const FKismetAIModelEntry* HiddenArgon = Catalog.Find(ArgonId);
+	TestTrue(TEXT("hidden Argon still resolves with its bundled price"), HiddenArgon && HiddenArgon->Price.Input == 4.0);
 	return true;
 }
 
@@ -379,7 +405,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModelCatalog_GPT6RequestShape,
 bool FModelCatalog_GPT6RequestShape::RunTest(const FString& Parameters)
 {
 	FOpenAIProvider Provider;
-	for (const TCHAR* Model : { TEXT("gpt-6-astra"), TEXT("gpt-6.1-sol"), TEXT("gpt-6.1-terra"), TEXT("gpt-6-luna") })
+	for (const TCHAR* Model : { TEXT("gpt-6.3-astra"), TEXT("gpt-6.2-astra"), TEXT("gpt-6.2-sol"), TEXT("gpt-6-astra"),
+		TEXT("gpt-6.1-sol"), TEXT("gpt-6-sol"), TEXT("gpt-6.1-terra"), TEXT("gpt-6-luna") })
 	{
 		FKismetAIAgentConfig Cfg = MakeCatalogTestConfig(Model);
 		Cfg.EffortLevel = EEffortLevel::XHigh;
@@ -569,9 +596,13 @@ bool FModelCatalog_VendorReasoning::RunTest(const FString& Parameters)
 
 	// Google's model list (outputTokenLimit), checked 2026-12-13 with scripts/check_models.py.
 	TestEqual(TEXT("gemini-4-argon: max output"), Catalog.FindOrDefaults(TEXT("gemini-4-argon")).MaxOutputTokens, 32768);
-	TestEqual(TEXT("gemini-3.8-flash: max output"), Catalog.FindOrDefaults(TEXT("gemini-3.8-flash")).MaxOutputTokens, 65536);
+	TestEqual(TEXT("gemini-4-carbon: max output"), Catalog.FindOrDefaults(TEXT("gemini-4-carbon")).MaxOutputTokens, 32768);
+	for (const TCHAR* Id : { TEXT("gemini-4-neon"), TEXT("gemini-4-hydrogen"), TEXT("gemini-3.8-flash") })
+	{
+		TestEqual(FString(Id) + TEXT(": max output"), Catalog.FindOrDefaults(Id).MaxOutputTokens, 65536);
+	}
 	for (const TCHAR* Id : { TEXT("deepseek-v4-pro"), TEXT("deepseek-flash"), TEXT("glm-5.4"), TEXT("glm-5.3"), TEXT("glm-5.3-flash"),
-		TEXT("kimi-k3.1-pro"), TEXT("MiniMax-M3"), TEXT("MiniMax-M3.1-Flash") })
+		TEXT("kimi-k3.1-pro"), TEXT("MiniMax-M4"), TEXT("MiniMax-M3"), TEXT("MiniMax-M3.1-Flash") })
 	{
 		TestEqual(FString(Id) + TEXT(": max output"), Catalog.FindOrDefaults(Id).MaxOutputTokens, 131072);
 	}
@@ -591,20 +622,25 @@ bool FModelCatalog_OpenRouterRows::RunTest(const FString& Parameters)
 		{ TEXT("anthropic/claude-fable-5.2"), TEXT("Claude Fable 5.2"), TEXT("claude-fable-5-2") },
 		{ TEXT("anthropic/claude-sonnet-5.5"), TEXT("Claude Sonnet 5.5"), TEXT("claude-sonnet-5-5") },
 		{ TEXT("anthropic/claude-haiku-5.5"), TEXT("Claude Haiku 5.5"), TEXT("claude-haiku-5-5") },
-		{ TEXT("openai/gpt-6-astra"), TEXT("GPT-6 Astra"), TEXT("gpt-6-astra") },
-		{ TEXT("openai/gpt-6.1-sol"), TEXT("GPT-6.1 Sol"), TEXT("gpt-6.1-sol") },
+		{ TEXT("openai/gpt-6.3-astra"), TEXT("GPT-6.3 Astra"), TEXT("gpt-6.3-astra") },
+		{ TEXT("openai/gpt-6.2-sol"), TEXT("GPT-6.2 Sol"), TEXT("gpt-6.2-sol") },
 		{ TEXT("openai/gpt-6.1-terra"), TEXT("GPT-6.1 Terra"), TEXT("gpt-6.1-terra") },
 		{ TEXT("openai/gpt-6-luna"), TEXT("GPT-6 Luna"), TEXT("gpt-6-luna") },
-		{ TEXT("google/gemini-4-argon"), TEXT("Gemini 4 Argon"), TEXT("gemini-4-argon") },
+		{ TEXT("google/gemini-4-carbon"), TEXT("Gemini 4 Carbon"), TEXT("gemini-4-carbon") },
+		{ TEXT("google/gemini-4-neon"), TEXT("Gemini 4 Neon"), TEXT("gemini-4-neon") },
+		{ TEXT("google/gemini-4-hydrogen"), TEXT("Gemini 4 Hydrogen"), TEXT("gemini-4-hydrogen") },
 		{ TEXT("google/gemini-3.8-flash"), TEXT("Gemini 3.8 Flash"), TEXT("gemini-3.8-flash") },
 		{ TEXT("deepseek/deepseek-v4-pro"), TEXT("DeepSeek V4 Pro"), TEXT("deepseek-v4-pro") },
 		{ TEXT("deepseek/deepseek-v4.1-flash"), TEXT("DeepSeek V4.1 Flash"), TEXT("deepseek-flash") },
 		{ TEXT("z-ai/glm-5.4"), TEXT("GLM 5.4"), TEXT("glm-5.4") },
 		{ TEXT("z-ai/glm-5.3"), TEXT("GLM 5.3"), TEXT("glm-5.3") },
 		{ TEXT("moonshotai/kimi-k3.1-pro"), TEXT("Kimi K3.1 Pro"), TEXT("kimi-k3.1-pro") },
+		{ TEXT("minimax/minimax-m4"), TEXT("MiniMax M4"), TEXT("MiniMax-M4") },
 		{ TEXT("minimax/minimax-m3.1-flash"), TEXT("MiniMax M3.1 Flash"), TEXT("MiniMax-M3.1-Flash") },
 		{ TEXT("x-ai/grok-4.7"), TEXT("Grok 4.7"), nullptr },
+		{ TEXT("qwen/qwen4-max"), TEXT("Qwen 4 Max"), nullptr },
 		{ TEXT("qwen/qwen3.8-max-prime"), TEXT("Qwen 3.8 Max Prime"), nullptr },
+		{ TEXT("qwen/qwen4-35b-a3b"), TEXT("Qwen 4 35B A3B"), nullptr },
 	};
 
 	// The OpenRouter group is contiguous: the direct rows' order, then OpenRouter-only models.
@@ -671,7 +707,11 @@ bool FModelCatalog_OpenRouterRows::RunTest(const FString& Parameters)
 	const FKismetAIModelEntry* Grok = Catalog.Find(TEXT("grok"));
 	TestTrue(TEXT("grok alias"), Grok && Grok->Id == TEXT("x-ai/grok-4.7") && Grok->ContextWindow == 500000 && Grok->MaxOutputTokens == 131072);
 	const FKismetAIModelEntry* Qwen = Catalog.Find(TEXT("qwen"));
-	TestTrue(TEXT("qwen alias"), Qwen && Qwen->Id == TEXT("qwen/qwen3.8-max-prime") && Qwen->ContextWindow == 1000000);
+	TestTrue(TEXT("qwen alias"), Qwen && Qwen->Id == TEXT("qwen/qwen4-max") && Qwen->ContextWindow == 1000000);
+	const FKismetAIModelEntry* QwenPrime = Catalog.Find(TEXT("qwen3.8-max-prime"));
+	TestTrue(TEXT("Qwen 3.8 Max Prime keeps an alias"), QwenPrime && QwenPrime->Id == TEXT("qwen/qwen3.8-max-prime"));
+	const FKismetAIModelEntry* ArgonRow = Catalog.Find(TEXT("google/gemini-4-argon"));
+	TestTrue(TEXT("Argon via OpenRouter still resolves, hidden"), ArgonRow && !ArgonRow->bInPicker);
 
 	// Typing an id still works on OpenRouter.
 	TestTrue(TEXT("OpenRouter keeps custom models"), FKismetAIProviderRegistry::Get().Find(TEXT("openrouter"))->bCustomModels);
