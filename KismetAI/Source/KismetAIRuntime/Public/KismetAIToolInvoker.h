@@ -26,7 +26,7 @@ struct FKismetAIMutationContext
 // Previously, FKismetAIAgent held an FKismetAIModule& and used it for exactly
 // one thing: Module.ExecuteHandlerDirect(Handler, Body) at the bottom of
 // ExecuteTool. That single reference is what tied the agent loop — retry,
-// context management, loop-health rules, plan mode — to a 17k-line editor module
+// context management, loop-health rules — to a 17k-line editor module
 // and made it untestable without a loaded editor.
 //
 // Implementations:

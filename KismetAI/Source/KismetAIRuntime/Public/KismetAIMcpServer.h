@@ -13,8 +13,8 @@
 //
 // What is exposed is derived, never listed by hand: a tool appears in
 // tools/list only when it has a JSON schema, the editor invoker can dispatch
-// it, and the registry does not mark it in-process. The five in-process tools
-// (enter_plan_mode, exit_plan_mode, ask_user, update_todos, discover_tools)
+// it, and the registry does not mark it in-process. The three in-process tools
+// (ask_user, update_todos, discover_tools)
 // touch KismetAI's own loop state and mean nothing to an outside agent.
 
 #pragma once

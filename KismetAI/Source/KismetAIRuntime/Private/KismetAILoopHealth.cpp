@@ -182,9 +182,9 @@ FString FKismetAILoopHealth::BuildOrchestratorNote(int32 TurnsRemaining) const
 	return TEXT("[orchestrator] ") + FString::Join(Notes, TEXT(" "));
 }
 
-bool FKismetAILoopHealth::ShouldNudgePrematureEndTurn(const FString& AssistantText, bool bPlanModeActive)
+bool FKismetAILoopHealth::ShouldNudgePrematureEndTurn(const FString& AssistantText, bool bReadOnly)
 {
-	if (bEndTurnNudged || bPlanModeActive || bAnyMutation)
+	if (bEndTurnNudged || bReadOnly || bAnyMutation)
 	{
 		return false;
 	}

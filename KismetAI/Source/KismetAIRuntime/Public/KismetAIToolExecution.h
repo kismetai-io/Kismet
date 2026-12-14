@@ -121,7 +121,7 @@ struct KISMETAIRUNTIME_API FKismetAICallerContext
 		return C;
 	}
 
-	// Code already running inside the editor process. Plan mode still applies;
+	// Code already running inside the editor process. A read-only run still applies;
 	// scoped authority does not (it already holds the editor's authority).
 	static FKismetAICallerContext InProcess()
 	{

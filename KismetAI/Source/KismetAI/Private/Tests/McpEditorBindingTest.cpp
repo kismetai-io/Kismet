@@ -47,8 +47,6 @@ namespace
 	};
 
 	const TCHAR* const McpAgentLocalTools[] = {
-		TEXT("enter_plan_mode"),
-		TEXT("exit_plan_mode"),
 		TEXT("ask_user"),
 		TEXT("update_todos"),
 		TEXT("discover_tools"),

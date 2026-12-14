@@ -4,6 +4,7 @@
 #include "KismetAISessionStorage.h"
 #include "KismetAIJournalReducer.h"
 #include "KismetAILog.h"
+#include "KismetAIToolPolicy.h"
 
 #if PLATFORM_MAC || PLATFORM_LINUX
 #include <sys/stat.h>
@@ -252,6 +253,9 @@ FString FKismetAISessionStorage::ExtractFirstPrompt(const FString& HeadContent)
 				// are present. It is machine context, not what the user typed, so
 				// strip a leading block before deriving the display title — otherwise
 				// the session list shows "<references> - ..." instead of the prompt.
+				// A read-only run's message starts with the run-mode marker, which
+				// is context for the model as well.
+				Content.RemoveFromStart(KismetAIRunMode::ReadOnlyMarker(), ESearchCase::CaseSensitive);
 				StripLeadingReferencesBlock(Content);
 
 				// Truncate to 200 chars for display

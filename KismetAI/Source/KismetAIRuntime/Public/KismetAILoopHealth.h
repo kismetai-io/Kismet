@@ -81,7 +81,7 @@ public:
 	// True when a text-only end_turn should be nudged rather than accepted: the
 	// model described an action, took none, and has not mutated anything all run.
 	// One-shot — asking twice returns false the second time, and marks it used.
-	bool ShouldNudgePrematureEndTurn(const FString& AssistantText, bool bPlanModeActive);
+	bool ShouldNudgePrematureEndTurn(const FString& AssistantText, bool bReadOnly);
 
 	// Whether any mutation tool has been invoked this run (gates R6).
 	bool HasAnyMutation() const { return bAnyMutation; }

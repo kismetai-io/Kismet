@@ -10,8 +10,8 @@ namespace
 	// all in KismetAIAgent.cpp earlier:
 	//   bIsMutation         <- MutationToolNames
 	//   bIsIdempotentRead   <- ReadOnlyToolNames
-	//   Capability          <- IsToolAllowedInPlanMode (inverted: plan mode is
-	//                          read-only, so "allowed" == Inspect/AgentState)
+	//   Capability          <- the former plan-mode allowlist (inverted: a
+	//                          read-only run allows only Inspect/AgentState)
 	//   MaxResultChars      <- the per-tool truncation if/else chain
 	//   BudgetHint          <- the adaptive max_tokens classification
 	//   DiscoveryCategories <- the discover_tools CategoryMap
@@ -52,9 +52,8 @@ namespace
 			}
 			{
 				// AssetMutate, not Inspect: compiling writes the generated class and
-				// dirties the package, and plan mode has always refused it
-				// (system_prompt.txt:164 tells the model so explicitly). Classifying
-				// it as Inspect would silently widen plan mode.
+				// dirties the package, so a read-only run refuses it. Classifying
+				// it as Inspect would silently widen read-only runs.
 				FKismetAIToolDefinition& D = B.Add(TEXT("compile_blueprint"), EToolCapability::AssetMutate, true);
 				D.Validate = &FKismetAIValidation::ValidateCompileBlueprint;
 				D.MaxResultChars = 5000;
@@ -88,8 +87,6 @@ namespace
 				D.MaxResultChars = 15000;
 			}
 			// In-process: these touch agent run state, not the editor.
-			B.Add(TEXT("enter_plan_mode"), EToolCapability::AgentState, true).bIsInProcess = true;
-			B.Add(TEXT("exit_plan_mode"),  EToolCapability::AgentState, true).bIsInProcess = true;
 			B.Add(TEXT("ask_user"),        EToolCapability::AgentState, true).bIsInProcess = true;
 			B.Add(TEXT("update_todos"),    EToolCapability::AgentState, true).bIsInProcess = true;
 			{
@@ -286,11 +283,11 @@ bool FKismetAIToolRegistry::IsIdempotentRead(const FString& ToolName)
 	return D && D->bIsIdempotentRead;
 }
 
-bool FKismetAIToolRegistry::IsAllowedInPlanMode(const FString& ToolName)
+bool FKismetAIToolRegistry::IsReadOnlySafe(const FString& ToolName)
 {
 	const FKismetAIToolDefinition* D = Find(ToolName);
-	// An unknown tool is not allowed: plan mode should fail closed.
-	return D && D->IsAllowedInPlanMode();
+	// An unknown tool is not allowed: a read-only run fails closed.
+	return D && D->IsReadOnlySafe();
 }
 
 ENextTurnBudget FKismetAIToolRegistry::GetBudgetHint(const FString& ToolName)
@@ -345,18 +342,4 @@ FValidationResult FKismetAIToolRegistry::ValidateArgs(const FString& ToolName, c
 			Result.AddError(TEXT("expected_revision"), TEXT("Must be a nonempty revision string of at most 256 characters."));
 	}
 	return Result;
-}
-
-TArray<FString> FKismetAIToolRegistry::GetPlanModeAllowedNames()
-{
-	TArray<FString> Out;
-	for (const TPair<FString, FKismetAIToolDefinition>& Pair : GetDefs())
-	{
-		if (Pair.Value.IsAllowedInPlanMode())
-		{
-			Out.Add(Pair.Key);
-		}
-	}
-	Out.Sort();
-	return Out;
 }

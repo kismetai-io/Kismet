@@ -371,7 +371,7 @@ FKismetAIOperation KismetAIAuthority::DescribeOperation(const FString& ToolName,
 	Op.ToolName = ToolName;
 
 	const FKismetAIToolDefinition* Def = FKismetAIToolRegistry::Find(ToolName);
-	if (!Def || Def->IsAllowedInPlanMode())
+	if (!Def || Def->IsReadOnlySafe())
 	{
 		// Inspect and AgentState never need authority.
 		return Op;

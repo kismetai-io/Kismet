@@ -21,8 +21,6 @@ constexpr auto McpTestFlags = EAutomationTestFlags::EditorContext | EAutomationT
 namespace
 {
 	const TCHAR* const McpAgentLocalTools[] = {
-		TEXT("enter_plan_mode"),
-		TEXT("exit_plan_mode"),
 		TEXT("ask_user"),
 		TEXT("update_todos"),
 		TEXT("discover_tools"),
@@ -312,7 +310,7 @@ bool FKismetAIMcpToolsCallTest::RunTest(const FString& Parameters)
 	Response = ParseMcpResponse(Server.HandleJsonRpc(TEXT(
 		R"({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"ask_user","arguments":{"question":"?"}}})"), bNoContent));
 	TestEqual(TEXT("agent-local tool -> -32602"), McpErrorCodeOf(Response), FKismetAIMcpServer::InvalidParams);
-	const FString Direct = Agent.ExecuteToolForExternalClient(TEXT("enter_plan_mode"), nullptr);
+	const FString Direct = Agent.ExecuteToolForExternalClient(TEXT("update_todos"), nullptr);
 	TestTrue(TEXT("agent refuses in-process tool"), Direct.Contains(TEXT("UNKNOWN_TOOL")));
 
 	// 5. Unknown tool -> -32602; missing name -> -32602; non-object arguments -> -32602.

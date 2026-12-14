@@ -12,7 +12,7 @@
 // undispatchable, silently, for the whole life of the feature.
 //
 // This registry owns the metadata half of that: what a tool costs, whether it
-// mutates, whether plan mode permits it, how large a result it may return, what
+// mutates, whether a read-only run permits it, how large a result it may return, what
 // the next turn's token budget should be, and which discovery category reveals
 // it.
 //
@@ -30,13 +30,13 @@
 // would be speculative.
 enum class EToolCapability : uint8
 {
-	// Reads graphs, assets, source, logs. Safe in plan mode.
+	// Reads graphs, assets, source, logs. Safe in a read-only run.
 	Inspect,
 	// Changes an asset: graphs, components, structure, new assets.
 	AssetMutate,
 	// Writes outside the asset system (plan files under Saved/).
 	ProjectFileWrite,
-	// Touches only agent run state — plan mode, todos, the ask_user channel.
+	// Touches only agent run state — todos, the ask_user channel.
 	AgentState,
 };
 
@@ -67,9 +67,9 @@ struct KISMETAIRUNTIME_API FKismetAIToolDefinition
 	bool bIsMutation = false;
 	bool bIsIdempotentRead = false;
 
-	// Plan mode is read-only: the agent may inspect and plan, not mutate.
+	// What a read-only run permits: the agent may inspect and propose, not mutate.
 	// Derived from Capability rather than stored, so the two cannot disagree.
-	bool IsAllowedInPlanMode() const
+	bool IsReadOnlySafe() const
 	{
 		return Capability == EToolCapability::Inspect || Capability == EToolCapability::AgentState;
 	}
@@ -89,7 +89,7 @@ struct KISMETAIRUNTIME_API FKismetAIToolDefinition
 	bool bIsCore = false;
 
 	// Handled inside the agent rather than by an editor handler: these touch run
-	// state (plan mode, todos, the ask_user channel, tool discovery).
+	// state (todos, the ask_user channel, tool discovery).
 	bool bIsInProcess = false;
 
 	// Argument validation. Null for the in-process tools, which validate inline
@@ -123,16 +123,12 @@ public:
 
 	static bool IsMutation(const FString& ToolName);
 	static bool IsIdempotentRead(const FString& ToolName);
-	static bool IsAllowedInPlanMode(const FString& ToolName);
+	static bool IsReadOnlySafe(const FString& ToolName);
 	static ENextTurnBudget GetBudgetHint(const FString& ToolName);
 
 	// Result cap for a call. Mode matters for read_blueprint, whose t3d output is
 	// far larger than its describe output. DefaultChars is the config fallback.
 	static int32 GetMaxResultChars(const FString& ToolName, const FString& Mode, int32 DefaultChars);
-
-	// Tools plan mode permits, for the list enter_plan_mode returns to the model.
-	// Derived, so what the model is told and what the gate enforces cannot drift.
-	static TArray<FString> GetPlanModeAllowedNames();
 
 	// Validate a call's arguments. Tools with no validator (the in-process ones)
 	// pass. An unknown tool passes too — dispatch rejects it with UNKNOWN_TOOL,

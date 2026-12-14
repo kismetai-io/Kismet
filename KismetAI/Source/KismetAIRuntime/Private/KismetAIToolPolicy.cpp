@@ -3,18 +3,19 @@
 
 #include "KismetAIToolPolicy.h"
 
-TOptional<FPolicyVerdict> FKismetAIDefaultToolPolicy::EvaluatePlanMode(const FPolicyContext& Context)
+TOptional<FPolicyVerdict> FKismetAIDefaultToolPolicy::EvaluateReadOnly(const FPolicyContext& Context)
 {
 	const FKismetAIToolDefinition* Def = FKismetAIToolRegistry::Find(Context.ToolName);
 
-	// This replaces IsToolAllowedInPlanMode's hand-kept name list. The verdict is
-	// derived from the tool's capability, so what plan mode permits and what the
-	// rest of the tool's metadata says cannot drift apart.
-	if (Def && Context.bPlanModeActive && !Def->IsAllowedInPlanMode())
+	// Read-only is an input of the run, set by whoever started it (the panel's
+	// mode, the read_only field of an HTTP run); the model cannot switch it. The
+	// verdict is derived from the tool's capability, so what a read-only run
+	// permits and what the rest of the tool's metadata says cannot drift apart.
+	if (Def && Context.bReadOnly && !Def->IsReadOnlySafe())
 	{
 		return FPolicyVerdict::Deny(FString::Printf(
-			TEXT("'%s' modifies the project and is not allowed in plan mode. Finish exploring, then call exit_plan_mode with your plan."),
-			*Context.ToolName), TEXT("PLAN_MODE_READONLY"));
+			TEXT("'%s' modifies the project, and this run is read-only. Finish inspecting, then end the run with the changes you propose; the user decides whether to apply them."),
+			*Context.ToolName), TEXT("READ_ONLY_RUN"));
 	}
 	return {};
 }
@@ -30,10 +31,10 @@ FPolicyVerdict FKismetAIDefaultToolPolicy::Evaluate(const FPolicyContext& Contex
 		return FPolicyVerdict::Allow();
 	}
 
-	// Rule 1 — plan mode is read-only.
-	if (TOptional<FPolicyVerdict> PlanMode = EvaluatePlanMode(Context))
+	// Rule 1 — a read-only run does not mutate.
+	if (TOptional<FPolicyVerdict> ReadOnly = EvaluateReadOnly(Context))
 	{
-		return PlanMode.GetValue();
+		return ReadOnly.GetValue();
 	}
 
 	// Rule 2 — an approval already granted for this capability stands.
@@ -88,7 +89,7 @@ namespace
 	bool NeedsAuthority(const FPolicyContext& Context)
 	{
 		const FKismetAIToolDefinition* Def = FKismetAIToolRegistry::Find(Context.ToolName);
-		return Def && !Def->IsAllowedInPlanMode()
+		return Def && !Def->IsReadOnlySafe()
 			&& Context.Caller.EntryPoint != EKismetAIEntryPoint::InProcess;
 	}
 }
@@ -170,9 +171,9 @@ FPolicyVerdict FKismetAIScopedToolPolicy::Evaluate(const FPolicyContext& Context
 	{
 		return FPolicyVerdict::Allow();
 	}
-	if (TOptional<FPolicyVerdict> PlanMode = FKismetAIDefaultToolPolicy::EvaluatePlanMode(Context))
+	if (TOptional<FPolicyVerdict> ReadOnly = FKismetAIDefaultToolPolicy::EvaluateReadOnly(Context))
 	{
-		return PlanMode.GetValue();
+		return ReadOnly.GetValue();
 	}
 	if (!NeedsAuthority(Context))
 	{
@@ -223,9 +224,9 @@ FPolicyVerdict FKismetAIScopedToolPolicy::EvaluateAdmission(const FPolicyContext
 	{
 		return FPolicyVerdict::Allow();
 	}
-	if (TOptional<FPolicyVerdict> PlanMode = FKismetAIDefaultToolPolicy::EvaluatePlanMode(Context))
+	if (TOptional<FPolicyVerdict> ReadOnly = FKismetAIDefaultToolPolicy::EvaluateReadOnly(Context))
 	{
-		return PlanMode.GetValue();
+		return ReadOnly.GetValue();
 	}
 	if (!NeedsAuthority(Context))
 	{

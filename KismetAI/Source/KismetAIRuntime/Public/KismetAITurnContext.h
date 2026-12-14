@@ -38,7 +38,8 @@ struct KISMETAIRUNTIME_API FKismetAITurnContext
 	// from the model id.
 	bool bThinkingActive = false;
 
-	bool bPlanModeActive = false;
+	// The run may inspect and propose, not mutate. Fixed for the whole run.
+	bool bReadOnly = false;
 
 	// Cancels this turn. A child of the run token.
 	FKismetAICancellationToken Token;

@@ -11,7 +11,7 @@ namespace
 		FString Delta;
 		auto Item = MakeShared<FJsonObject>();
 		Item->SetStringField(TEXT("type"), bOpenAI ? TEXT("function_call") : TEXT("tool_use"));
-		Item->SetStringField(TEXT("name"), TEXT("enter_plan_mode"));
+		Item->SetStringField(TEXT("name"), TEXT("discover_tools"));
 		Item->SetStringField(bOpenAI ? TEXT("call_id") : TEXT("id"), TEXT("tool1"));
 		auto Data = MakeShared<FJsonObject>();
 		if (bOpenAI)

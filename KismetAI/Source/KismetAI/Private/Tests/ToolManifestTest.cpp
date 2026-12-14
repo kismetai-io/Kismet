@@ -28,12 +28,10 @@ constexpr auto ManifestTestFlags = EAutomationTestFlags::EditorContext | EAutoma
 namespace
 {
 	// Tools the agent answers itself, without a module handler: they touch run
-	// state (plan mode, the ask_user channel, the todo list, tool discovery)
+	// state (the ask_user channel, the todo list, tool discovery)
 	// rather than the editor. Spelled out here on purpose — a new in-process
 	// tool has to be added to this list deliberately, which is the point.
 	const TCHAR* const InProcessTools[] = {
-		TEXT("enter_plan_mode"),
-		TEXT("exit_plan_mode"),
 		TEXT("ask_user"),
 		TEXT("update_todos"),
 		TEXT("discover_tools"),

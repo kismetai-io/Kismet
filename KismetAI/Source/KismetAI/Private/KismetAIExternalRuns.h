@@ -38,7 +38,7 @@
 namespace KismetAIExternalRuns
 {
 	// The SSE `event:` name for an agent step type. Unchanged from the
-	// older body so existing parsers keep working: done/error/plan_ready
+	// older body so existing parsers keep working: done/error
 	// and text_* keep their own name, everything else is "step". The run's
 	// own first event is "run".
 	FString SseEventNameFor(const FString& Type);

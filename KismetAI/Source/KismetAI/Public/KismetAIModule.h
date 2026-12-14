@@ -101,7 +101,7 @@ public:
 	// /agent/run agents, MCP and the REST tool routes all dispatch through
 	// FKismetAIModuleToolInvoker, whose GetPolicy() returns this.
 	//
-	// Now that is FKismetAIScopedToolPolicy: plan mode plus scoped
+	// Now that is FKismetAIScopedToolPolicy: the read-only rule plus scoped
 	// authority over the normalized asset, operation class and caller.
 	KISMETAI_API const IKismetAIToolPolicy& GetToolPolicy() const
 	{

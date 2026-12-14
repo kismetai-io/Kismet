@@ -400,6 +400,13 @@ public:
 	// returns immediately telling the model to proceed on its best judgment.
 	void SetInteractiveAllowed(bool bAllowed);
 
+	// Make the next run read-only: it may inspect and propose, and every tool
+	// that changes the project is refused with READ_ONLY_RUN. Set by whoever
+	// starts the run (the panel's mode, the read_only field of an HTTP run) and
+	// fixed for that run; the model has no tool that changes it.
+	void SetReadOnly(bool bInReadOnly);
+	bool IsReadOnly() const;
+
 	// Who this agent's tool calls run on behalf of. The transport that
 	// creates the agent sets what it verified: the panel the editor user,
 	// /agent/run the X-Kismet-Token caller, MCP the bearer-token client. An agent
@@ -436,7 +443,7 @@ public:
 
 	// Run one editor tool for a caller outside this agent's loop, through the
 	// same marshalling, validation, policy and truncation the model's calls get.
-	// The in-process tools (plan mode, ask_user, update_todos, discover_tools)
+	// The in-process tools (ask_user, update_todos, discover_tools)
 	// are refused with UNKNOWN_TOOL: they act on this agent's run state, which an
 	// external caller does not have. Null Arguments are treated as {}. Returns
 	// the result as the model would see it, <tool_use_error> wrapper included.
@@ -630,11 +637,6 @@ public:
 	static void ValidateToolPairing(TArray<TSharedPtr<FJsonValue>>& Messages);
 	static void ValidateToolPairing(TArray<FAgentMessage>& Messages);
 
-	// Plan mode read-only gate. While plan mode is active the agent may inspect
-	// project/Blueprint state, discover schemas, and call exit_plan_mode, but it
-	// must not mutate assets.
-	static bool IsToolAllowedInPlanMode(const FString& ToolName);
-
 	// Model alias resolution: "opus" -> "claude-opus-5-5", etc. (Config/models.json).
 	// Returns empty string if alias/model ID is not recognized.
 	static FString ResolveModelAlias(const FString& AliasOrModelId);
@@ -742,16 +744,9 @@ private:
 	bool bConfigLoaded = false;
 	void LoadConfigFiles();
 
-	// Plan mode state is per RunTask invocation. ExitPlanMode ends the run with
-	// a plan_ready status; approval/resume UI is a separate layer.
-	bool bPlanModeActive = false;
-	bool bPlanModeExitRequested = false;
-	FString CurrentPlanText;
-	FString CurrentPlanTitle;
-	FString CurrentPlanDescription;
-	FString CurrentPlanFilePath;
-	FString CurrentPlanSlug;
-	TArray<TSharedPtr<FJsonValue>> LastTodosJson;
+	// SetReadOnly, captured into the run inputs at admission (guarded by
+	// RunInputsMutex).
+	bool bReadOnlyNextRun = false;
 
 	// --- Interactive ask_user channel ---
 	// The agent can suspend the ReAct loop mid-turn, push a "question" event to

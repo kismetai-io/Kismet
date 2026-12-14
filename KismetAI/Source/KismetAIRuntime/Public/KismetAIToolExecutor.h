@@ -62,8 +62,8 @@ struct KISMETAIRUNTIME_API FToolCallContext
 	// read_blueprint's result cap.
 	TSharedPtr<FJsonObject> Arguments;
 
-	// Plan mode refuses anything that is not Inspect or AgentState.
-	bool bPlanModeActive = false;
+	// A read-only run refuses anything that is not Inspect or AgentState.
+	bool bReadOnly = false;
 
 	// False for headless runs. An Ask verdict cannot be answered by anyone, so
 	// policies refuse instead of asking (inability to ask is not permission).

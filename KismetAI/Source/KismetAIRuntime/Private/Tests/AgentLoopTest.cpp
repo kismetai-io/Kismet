@@ -640,7 +640,7 @@ bool FLoop_TypedOutcomeControlsEvents::RunTest(const FString& Parameters)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoop_InvalidTypedArgumentsRefused, "KismetAI.AgentLoop.InvalidTypedArgumentsRefused", LoopTestFlags)
 bool FLoop_InvalidTypedArgumentsRefused::RunTest(const FString& Parameters)
 {
-	TSharedPtr<FJsonObject> Block = MakeToolUseBlock(TEXT("bad-call"), TEXT("enter_plan_mode"), nullptr);
+	TSharedPtr<FJsonObject> Block = MakeToolUseBlock(TEXT("bad-call"), TEXT("update_todos"), nullptr);
 	Block->SetStringField(TEXT("input"), TEXT("not-an-object"));
 	FScriptedModelClient Model({ MakeResponse({ Block }, TEXT("tool_use")), MakeTextTurn(TEXT("Done.")) });
 	FScriptedToolInvoker Tools;
@@ -740,5 +740,86 @@ bool FLoop_PartialWriteBarrier::RunTest(const FString& Parameters)
 	Resume.RunTask(TEXT("Continue."), Events.MakeCallback(), TEXT(""), First.GetSessionId());
 	TestEqual(TEXT("already-applied write is not repeated"), ResumeTools.CountCalls(TEXT("insert_node")), 0);
 	TestEqual(TEXT("reconciliation stop does not spend another request"), ResumeModel.NumCalls(), 1);
+	return true;
+}
+
+namespace
+{
+	// The request's messages as one string, to look for text the model was sent.
+	FString MessagesText(const TArray<TSharedPtr<FJsonValue>>& Messages)
+	{
+		FString Out;
+		TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Out);
+		FJsonSerializer::Serialize(Messages, Writer);
+		return Out;
+	}
+}
+
+// A read-only run is an input of the run. Nothing the model calls starts or
+// ends it: a mutation is refused before dispatch, a read still runs, and the
+// model is told through a marker on the user message.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoop_ReadOnlyRunRefusesMutations, "KismetAI.AgentLoop.ReadOnlyRunRefusesMutations", LoopTestFlags)
+bool FLoop_ReadOnlyRunRefusesMutations::RunTest(const FString& Parameters)
+{
+	FScriptedModelClient Model({
+		MakeToolTurn(TEXT("read"), TEXT("read_blueprint"), BlueprintArgs(TEXT("/Game/BP"))),
+		MakeToolTurn(TEXT("write"), TEXT("compile_blueprint"), BlueprintArgs(TEXT("/Game/BP"))),
+		MakeTextTurn(TEXT("Proposal: add a door.")) });
+	FScriptedToolInvoker Tools;
+	FEventRecorder Rec;
+	FKismetAIAgent Agent(Tools, Model, MakeTestConfig());
+	Agent.SetReadOnly(true);
+	Agent.RunTask(TEXT("plan a door"), Rec.MakeCallback());
+
+	TestEqual(TEXT("the read reached the editor"), Tools.CountCalls(TEXT("read_blueprint")), 1);
+	TestEqual(TEXT("the mutation never did"), Tools.CountCalls(TEXT("compile_blueprint")), 0);
+
+	bool bRefused = false;
+	for (int32 i = 0; i < Rec.Events.Num(); ++i)
+	{
+		bRefused |= Rec.Events[i].Key == TEXT("tool_result") && Rec.Events[i].Value.Contains(TEXT("READ_ONLY_RUN"));
+	}
+	TestTrue(TEXT("the mutation was refused as a read-only run"), bRefused);
+
+	const FString* Done = Rec.FirstJsonOfType(TEXT("done"));
+	TestTrue(TEXT("the run ends normally and says it was read-only"),
+		Done && Done->Contains(TEXT("\"read_only\":true")) && Done->Contains(TEXT("\"status\":\"completed\"")));
+	TestEqual(TEXT("no plan_ready event exists any more"), Rec.Types().Contains(TEXT("plan_ready")), false);
+
+	if (Model.GetRequests().Num() < 1) { AddError(TEXT("missing first request")); return false; }
+	TestTrue(TEXT("the model is told the run is read-only"),
+		MessagesText(Model.GetRequests()[0].Messages).Contains(KismetAIRunMode::ReadOnlyMarker().TrimEnd()));
+	return true;
+}
+
+// The mode belongs to one run. The run that follows a read-only one in the same
+// session edits normally, with the proposal still in its history.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoop_ReadOnlyDoesNotOutliveItsRun, "KismetAI.AgentLoop.ReadOnlyDoesNotOutliveItsRun", LoopTestFlags)
+bool FLoop_ReadOnlyDoesNotOutliveItsRun::RunTest(const FString& Parameters)
+{
+	FScriptedModelClient PlanModel({ MakeTextTurn(TEXT("Proposal: compile it.")) });
+	FScriptedToolInvoker PlanTools;
+	FKismetAIAgent Plan(PlanTools, PlanModel, MakeTestConfig());
+	Plan.SetReadOnly(true);
+	Plan.RunTask(TEXT("plan"), FOnAgentStep());
+
+	FScriptedModelClient BuildModel({
+		MakeToolTurn(TEXT("apply"), TEXT("compile_blueprint"), BlueprintArgs(TEXT("/Game/BP"))),
+		MakeTextTurn(TEXT("Done.")) });
+	FScriptedToolInvoker BuildTools;
+	FEventRecorder Rec;
+	FKismetAIAgent Build(BuildTools, BuildModel, MakeTestConfig());
+	Build.RunTask(TEXT("Apply the changes you proposed."), Rec.MakeCallback(), TEXT(""), Plan.GetSessionId());
+
+	TestEqual(TEXT("the following run may edit"), BuildTools.CountCalls(TEXT("compile_blueprint")), 1);
+	const FString* Done = Rec.FirstJsonOfType(TEXT("done"));
+	TestTrue(TEXT("and is not reported read-only"), Done && !Done->Contains(TEXT("read_only")));
+
+	if (BuildModel.GetRequests().Num() < 1) { AddError(TEXT("missing build request")); return false; }
+	const FString History = MessagesText(BuildModel.GetRequests()[0].Messages);
+	TestTrue(TEXT("the proposal is in the build run's history"), History.Contains(TEXT("Proposal: compile it.")));
+	TestTrue(TEXT("the earlier message keeps its read-only marker"), History.Contains(TEXT("<run_mode>read-only</run_mode>")));
+	TestFalse(TEXT("the build message carries no marker"),
+		History.Contains(TEXT("</run_mode>\\n\\nApply the changes")));
 	return true;
 }

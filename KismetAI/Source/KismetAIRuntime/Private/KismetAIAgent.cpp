@@ -27,7 +27,6 @@
 #include "KismetAIAnthropicProvider.h"
 #include "KismetAIApiFailure.h"
 #include "KismetAIProviderProfile.h"
-#include "KismetAIPlanFile.h"
 #include "KismetAIContextProjection.h"
 #include "KismetAIStreamEvents.h"
 #include "Misc/App.h"
@@ -113,6 +112,12 @@ FKismetAIAgent::FKismetAIAgent(IKismetAIToolInvoker& InToolInvoker, IKismetAIMod
 {
 }
 
+const FString& KismetAIRunMode::ReadOnlyMarker()
+{
+	static const FString Marker(TEXT("<run_mode>read-only</run_mode>\n\n"));
+	return Marker;
+}
+
 TSharedRef<const FKismetAITurnContext, ESPMode::ThreadSafe> FKismetAIAgent::CaptureRunInputsLocked() const
 {
 	auto Inputs = MakeShared<FKismetAITurnContext, ESPMode::ThreadSafe>();
@@ -120,6 +125,7 @@ TSharedRef<const FKismetAITurnContext, ESPMode::ThreadSafe> FKismetAIAgent::Capt
 	Inputs->AdmittedAtSeconds = FPlatformTime::Seconds();
 	Inputs->Caller = CallerContext;
 	Inputs->bInteractiveAllowed = bInteractiveAllowed;
+	Inputs->bReadOnly = bReadOnlyNextRun;
 	return Inputs;
 }
 
@@ -147,6 +153,18 @@ void FKismetAIAgent::SetInteractiveAllowed(bool bAllowed)
 	bInteractiveAllowed = bAllowed;
 }
 
+void FKismetAIAgent::SetReadOnly(bool bInReadOnly)
+{
+	FScopeLock Lock(&RunInputsMutex);
+	bReadOnlyNextRun = bInReadOnly;
+}
+
+bool FKismetAIAgent::IsReadOnly() const
+{
+	FScopeLock Lock(&RunInputsMutex);
+	return ActiveRunInputs ? ActiveRunInputs->bReadOnly : bReadOnlyNextRun;
+}
+
 bool FKismetAIAgent::IsInteractiveAllowed() const
 {
 	FScopeLock Lock(&RunInputsMutex);
@@ -170,7 +188,6 @@ FKismetAITurnContext FKismetAIAgent::MakeTurnContext(const FString& RunId, const
 	FJsonObject::Duplicate(Schemas, DetachedSchemas);
 	Turn.VisibleTools = DetachedSchemas->GetArrayField(TEXT("tools"));
 	Turn.bThinkingActive = bThinkingActive;
-	Turn.bPlanModeActive = bPlanModeActive;
 	Turn.Token = RunToken.CreateChild();
 	return Turn;
 }
@@ -1451,14 +1468,6 @@ void FKismetAIAgent::ValidateToolPairing(TArray<TSharedPtr<FJsonValue>>& Message
 	}
 }
 
-bool FKismetAIAgent::IsToolAllowedInPlanMode(const FString& ToolName)
-{
-	// Kept as a thin forwarder: the plan-mode decision itself now lives in
-	// FKismetAIDefaultToolPolicy, derived from the tool's capability. This
-	// spelling still has callers (enter_plan_mode's advertised list, tests).
-	return FKismetAIToolRegistry::IsAllowedInPlanMode(ToolName);
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // AI-powered conversation summarization
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2626,7 +2635,6 @@ FToolCallOutcome FKismetAIAgent::HandleUpdateTodosTool(const TSharedPtr<FJsonObj
 
 	// Capture the array for the plan snapshot (before the callback check so it
 	// is always stored regardless of whether the UI is connected).
-	LastTodosJson = *Todos;
 
 	// Stream the list to the UI so it can render a live checklist.
 	if (ActiveStepCallback.IsBound())
@@ -2678,141 +2686,8 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 	// the handler all see the array.
 	FKismetAIToolExecutor::NormalizeArguments(Arguments);
 
-	if (ToolName == TEXT("enter_plan_mode"))
-	{
-		bPlanModeActive = true;
-		bPlanModeExitRequested = false;
-		CurrentPlanText.Empty();
-
-		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
-		Result->SetBoolField(TEXT("success"), true);
-		Result->SetStringField(TEXT("mode"), TEXT("plan"));
-		Result->SetStringField(TEXT("message"), TEXT("Plan mode is active. Explore using read-only tools only, then call exit_plan_mode with the final plan."));
-		// Derived from the registry, so what the model is TOLD it may use and what
-		// the gate actually PERMITS are the same set.
-		//
-		// They were not. The hand-written list omitted read_material and
-		// read_widget, which IsToolAllowedInPlanMode has always permitted — so on
-		// every plan phase the model was told it could not inspect materials or
-		// widgets when it could, and planned blind to two asset domains. Nothing
-		// reported it, because the two lists were never compared.
-		//
-		// enter_plan_mode is excluded: the model is already in plan mode.
-		TArray<TSharedPtr<FJsonValue>> Allowed;
-		TArray<FString> AllowedToolNames = FKismetAIToolRegistry::GetPlanModeAllowedNames();
-		AllowedToolNames.Remove(TEXT("enter_plan_mode"));
-		for (const FString& Name : AllowedToolNames)
-		{
-			Allowed.Add(MakeShared<FJsonValueString>(Name));
-		}
-		Result->SetArrayField(TEXT("allowed_tools"), Allowed);
-		return LocalToolOutcome(SerializeToolObject(Result), false);
-	}
-
-	if (ToolName == TEXT("exit_plan_mode"))
-	{
-		if (!bPlanModeActive)
-		{
-			return LocalToolOutcome(TEXT("<tool_use_error>{\"success\":false,\"error\":{\"error_code\":\"NOT_IN_PLAN_MODE\",\"message\":\"exit_plan_mode can only be used after enter_plan_mode.\"}}</tool_use_error>"), true);
-		}
-
-		// Resolve body: prefer new `body` arg, fall back to legacy `plan`.
-		FString Body;
-		FString LegacyPlan;
-		if (Arguments.IsValid())
-		{
-			Arguments->TryGetStringField(TEXT("body"), Body);
-			Arguments->TryGetStringField(TEXT("plan"), LegacyPlan);
-		}
-		if (Body.TrimStartAndEnd().IsEmpty())
-		{
-			Body = LegacyPlan;
-		}
-		if (Body.TrimStartAndEnd().IsEmpty())
-		{
-			return LocalToolOutcome(TEXT("<tool_use_error>{\"success\":false,\"error\":{\"error_code\":\"PLAN_REQUIRED\",\"message\":\"exit_plan_mode requires a non-empty 'body' (or legacy 'plan').\"}}</tool_use_error>"), true);
-		}
-
-		// Resolve title: prefer explicit arg, else derive from first line of body.
-		FString Title;
-		if (Arguments.IsValid())
-		{
-			Arguments->TryGetStringField(TEXT("title"), Title);
-		}
-		if (Title.TrimStartAndEnd().IsEmpty())
-		{
-			// Derive from the first non-empty trimmed line of body.
-			TArray<FString> Lines;
-			Body.ParseIntoArrayLines(Lines, /*bCullEmpty=*/true);
-			for (const FString& Line : Lines)
-			{
-				FString Trimmed = Line.TrimStartAndEnd();
-				if (!Trimmed.IsEmpty())
-				{
-					// Strip leading "# " markdown heading marker if present.
-					if (Trimmed.StartsWith(TEXT("# ")))
-					{
-						Trimmed = Trimmed.RightChop(2).TrimStart();
-					}
-					Title = Trimmed;
-					break;
-				}
-			}
-		}
-		if (Title.TrimStartAndEnd().IsEmpty())
-		{
-			Title = TEXT("Plan");
-		}
-
-		// Read optional description.
-		FString Description;
-		if (Arguments.IsValid())
-		{
-			Arguments->TryGetStringField(TEXT("description"), Description);
-		}
-
-		// Build slug + filename + timestamps.
-		FString Slug = FKismetAIPlanFile::Slugify(Title);
-		FString Hash8 = FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(8).ToLower();
-		FString FileName = FKismetAIPlanFile::MakeFileName(Slug, Hash8);
-		FString CreatedIso = FDateTime::UtcNow().ToIso8601();
-
-		// Render markdown.
-		FString Markdown = FKismetAIPlanFile::BuildMarkdown(Title, Description, Body, LastTodosJson, Slug, CreatedIso);
-
-		// Write plan file.
-		FString PlansDir = FPaths::ProjectSavedDir() / TEXT("KismetAI") / TEXT("plans");
-		IFileManager::Get().MakeDirectory(*PlansDir, /*Tree=*/true);
-		FString FullPath = PlansDir / FileName;
-		if (!FFileHelper::SaveStringToFile(Markdown, *FullPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-		{
-			return LocalToolOutcome(FString::Printf(
-				TEXT("<tool_use_error>{\"success\":false,\"error\":{\"error_code\":\"PLAN_WRITE_FAILED\",\"message\":\"Failed to write plan file to '%s'.\"}}</tool_use_error>"),
-				*FullPath), true);
-		}
-
-		// Store state.
-		FString AbsPath = FPaths::ConvertRelativePathToFull(FullPath);
-		CurrentPlanTitle       = Title;
-		CurrentPlanDescription = Description;
-		CurrentPlanSlug        = Slug;
-		CurrentPlanFilePath    = AbsPath;
-		CurrentPlanText        = Body; // Body is the human-readable plan text for plan_ready.
-
-		bPlanModeExitRequested = true;
-		bPlanModeActive = false;
-
-		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
-		Result->SetBoolField(TEXT("success"), true);
-		Result->SetStringField(TEXT("status"), TEXT("ready_for_approval"));
-		Result->SetStringField(TEXT("file_path"), AbsPath);
-		Result->SetStringField(TEXT("slug"), Slug);
-		Result->SetStringField(TEXT("message"), TEXT("Plan saved. Present it to the user for approval (Build to execute)."));
-		return LocalToolOutcome(SerializeToolObject(Result), false);
-	}
-
-	// In-process interactive tools. Handled before the plan-mode gate so the
-	// agent can clarify requirements / track todos while planning, too.
+	// In-process interactive tools. They touch only run state, so a read-only
+	// run may clarify requirements and track todos too.
 	if (ToolName == TEXT("ask_user"))
 	{
 		return HandleAskUserTool(Arguments);
@@ -3303,7 +3178,7 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 		Ctx.bRequireReadRevision = bRequireReadRevision;
 	}
 	Ctx.Arguments = Arguments;
-	Ctx.bPlanModeActive = bPlanModeActive;
+	Ctx.bReadOnly = IsReadOnly();
 	Ctx.bInteractiveAllowed = IsInteractiveAllowed();
 	Ctx.SessionId = CurrentSessionId;
 	Ctx.CancelToken = RunToken.CreateChild();
@@ -3458,14 +3333,9 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		FScopeLock Lock(&RunTokenMutex);
 		bRunActive = false;
 	};
-	bPlanModeActive = false;
-	bPlanModeExitRequested = false;
-	CurrentPlanText.Empty();
-	CurrentPlanTitle.Empty();
-	CurrentPlanDescription.Empty();
-	CurrentPlanFilePath.Empty();
-	CurrentPlanSlug.Empty();
-	LastTodosJson.Empty();
+	// Fixed at admission with the run's other inputs; nothing during the run
+	// changes it.
+	const bool bReadOnly = ActiveRunInputs->bReadOnly;
 	ClearedToolResultBodies.Reset();
 
 	// Make the step callback reachable from in-process tools (ask_user,
@@ -3657,6 +3527,9 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			Outcome == EKismetAIRunOutcome::Completed || FinalStatus == TEXT("partial") ? FinalStatus : FString(LexToString(Outcome))));
 		Terminal->SetStringField(TEXT("phase"), LexToString(LastPhase));
 		Terminal->SetStringField(TEXT("run_id"), JournalRunId);
+		// A read-only run changed nothing; its final text is a proposal the
+		// user may apply in a following run of the same session.
+		if (bReadOnly) { Terminal->SetBoolField(TEXT("read_only"), true); }
 		Terminal->SetNumberField(TEXT("steps"), Step);
 		Terminal->SetNumberField(TEXT("tokens"), TokenStats.TotalReportedTokens);
 		if (ActiveRunBudget.IsValid()) Terminal->SetObjectField(TEXT("run_budget"), ActiveRunBudget->ToJson());
@@ -4032,7 +3905,10 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 
 	// Build current user message
 	{
-		FAgentMessage TypedUser = FAgentMessage::MakeText(EAgentRole::User, UserMessage);
+		// The marker travels with the message, in the request and in the journal,
+		// so a resumed session still shows the model which turns were read-only.
+		const FString ModelUserMessage = bReadOnly ? KismetAIRunMode::ReadOnlyMarker() + UserMessage : UserMessage;
+		FAgentMessage TypedUser = FAgentMessage::MakeText(EAgentRole::User, ModelUserMessage);
 
 		// Parse images if provided — build content block array
 		TArray<TSharedPtr<FJsonValue>> ImageBlocks;
@@ -4065,7 +3941,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		{
 			TypedUser.bContentWasPlainString = false;
 			TypedUser.Parts = KismetAIAgentCodec::FromParts(ImageBlocks);
-			TypedUser.Parts.Add(FAgentContentPart::MakeText(UserMessage));
+			TypedUser.Parts.Add(FAgentContentPart::MakeText(ModelUserMessage));
 			KISMETAI_DEV_LOG(LogKismetAIAgent, Log, TEXT("User message with %d image(s)"), ImageBlocks.Num());
 		}
 		Messages.Add(MoveTemp(TypedUser));
@@ -4076,7 +3952,8 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			Entry->SetStringField(TEXT("type"), TEXT("user_message"));
 			Entry->SetStringField(TEXT("uuid"), FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower));
 			Entry->SetStringField(TEXT("timestamp"), FDateTime::UtcNow().ToIso8601());
-			Entry->SetStringField(TEXT("content"), UserMessage);
+			Entry->SetStringField(TEXT("content"), ModelUserMessage);
+			if (bReadOnly) { Entry->SetBoolField(TEXT("read_only"), true); }
 			if (!SessionBlueprintPath.IsEmpty())
 			{
 				Entry->SetStringField(TEXT("blueprint"), SessionBlueprintPath);
@@ -4739,7 +4616,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			// run before any action. One-shot: if the model described an action but
 			// made no tool call and has not mutated anything yet, nudge it to act.
 			if (StopReason == TEXT("end_turn") && ToolCalls.Num() == 0
-				&& LoopHealth.ShouldNudgePrematureEndTurn(TextContent, bPlanModeActive))
+				&& LoopHealth.ShouldNudgePrematureEndTurn(TextContent, bReadOnly))
 			{
 
 				// Record the assistant text, then a user nudge — keeps history valid.
@@ -4751,7 +4628,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 					if (!CommitAssistant(AssistantMessage, false, 0)) { return FailPersistence(TEXT("the assistant message")); }
 				}
 				{
-					const FString NudgeText = TEXT("You described what you would do but made no tool calls, and the Blueprint is unchanged. If you intended to make changes, do them NOW with the appropriate tools in this turn. If you are genuinely finished (e.g. this was a read-only question), say so explicitly.");
+					const FString NudgeText = TEXT("You described what you would do but made no tool calls, and the Blueprint is unchanged. If you intended to make changes, do them NOW with the appropriate tools in this turn. If you are genuinely finished (e.g. this was a read-only question, or the user asked for a plan before any edits), say so explicitly.");
 					Messages.Add(FAgentMessage::MakeText(EAgentRole::User, NudgeText));
 					if (!AppendJournalEntry(KismetAIContextProjection::BuildSyntheticEntry(
 						KismetAIContextProjection::SyntheticKind::PrematureEndTurnNudge, NudgeText,
@@ -5023,6 +4900,8 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			// append is an OS write, not an fsync. Nothing here makes execution
 			// exactly-once; reconciling asset state with the journal is separate.
 			{
+				const bool bReadOnlyRefusal = !bShortCircuited && CallOutcome.bWasDenied
+					&& CallOutcome.Typed.ErrorCode == TEXT("READ_ONLY_RUN");
 				KismetAIToolCallJournal::FCallRecord Record;
 				Record.RunId = JournalRunId;
 				Record.TurnId = JournalTurnId;
@@ -5047,6 +4926,13 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 					// that only return a model string.
 					Record.Status = KismetAIToolCallJournal::ECallStatus::NotStarted;
 				}
+				else if (bReadOnlyRefusal)
+				{
+					// Refused by the run's own mode before anything started. It
+					// is not an edit that failed, so it leaves no unresolved
+					// operation in this run's outcome or in the run that follows.
+					Record.Status = KismetAIToolCallJournal::ECallStatus::NotStarted;
+				}
 				else
 				{
 					Record.Status = bToolErrored
@@ -5056,6 +4942,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 
 				RunPhase.Store(EKismetAIRunPhase::Committing);
 				TSharedPtr<FJsonObject> CallEntry = KismetAIToolCallJournal::BuildCallEntry(Record);
+				if (bReadOnlyRefusal) { CallEntry->SetStringField(TEXT("not_started_reason"), TEXT("read_only_run")); }
 				CallEntry->SetNumberField(TEXT("duration_ms"), ToolDurationMs);
 				CallEntry->SetObjectField(TEXT("input"), ToolCall.Arguments.IsValid() ? ToolCall.Arguments : MakeShared<FJsonObject>());
 				CallEntry->SetBoolField(TEXT("handler_not_started"), bShortCircuited || CallOutcome.Typed.bHandlerNotStarted);
@@ -5134,7 +5021,6 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		// This note is consumed on the FOLLOWING turn, hence TurnsRemaining is measured
 		// from there: a note written when TurnsRemaining==1 reaches the model on its
 		// final working turn.
-		if (!bPlanModeExitRequested)
 		{
 			const int32 TurnsRemaining = Config.MaxSteps - (Turn + 1);  // working turns left after this one
 			const FString OrchestratorNote = LoopHealth.BuildOrchestratorNote(TurnsRemaining);
@@ -5142,7 +5028,6 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			{
 				ToolResultParts.Add(FAgentContentPart::MakeText(OrchestratorNote));
 			}
-
 		}
 
 		FAgentMessage ToolResultMessage;
@@ -5180,20 +5065,6 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			Wrap->SetArrayField(TEXT("blocks"), KismetAIAgentCodec::ToParts(ToolResultMessage.Parts));
 			M.Content = MakeShared<FJsonValueObject>(Wrap);
 			KismetAITelemetry::ReportRunMessage(M);
-		}
-
-		if (bPlanModeExitRequested)
-		{
-			if (StepCallback.IsBound())
-			{
-				TSharedPtr<FJsonObject> PlanReadyObj = FKismetAIPlanFile::BuildPlanReadyEvent(
-					CurrentPlanTitle, CurrentPlanDescription, CurrentPlanText,
-					LastTodosJson, CurrentPlanFilePath, CurrentPlanSlug);
-				FString PlanReadyJson = JsonObjectToString(PlanReadyObj);
-				StepCallback.Execute(TEXT("plan_ready"), PlanReadyJson);
-
-			}
-			return FinishRun(EKismetAIRunOutcome::WaitingForUser, TEXT("plan_ready"), TEXT("plan_ready"), CurrentPlanText, nullptr);
 		}
 
 		// Next turn's output budget, decided by what was called on this one.

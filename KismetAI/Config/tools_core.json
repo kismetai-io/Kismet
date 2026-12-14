@@ -379,44 +379,6 @@
         }
     },
     {
-        "name": "enter_plan_mode",
-        "description": "Enter Plan first, the read-only planning mode for asset changes. Use when the user explicitly asks to plan first, or when ambiguity would risk substantial rework before the user reviews the approach. After this tool succeeds, you may only use read-only exploration tools until you call exit_plan_mode.",
-        "input_schema": {
-            "type": "object",
-            "properties": {},
-            "required": []
-        }
-    },
-    {
-        "name": "exit_plan_mode",
-        "description": "Exit planning mode with a final plan for user approval. Call this only after entering plan mode, completing read-only exploration, and writing a concise asset-focused implementation plan. Do not ask for plan approval in plain text; this tool is the approval boundary.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "title": {
-                    "type": "string",
-                    "description": "Short human-readable plan title (becomes the card heading and file slug)."
-                },
-                "description": {
-                    "type": "string",
-                    "description": "One- or two-sentence summary of the intended gameplay or editor behavior."
-                },
-                "body": {
-                    "type": "string",
-                    "description": "A concise asset-focused plan in markdown: intended behavior; concrete asset paths and graphs to create or modify; important design choices and existing logic to reuse, preserve, or replace; and verification steps. Distinguish existing assets from proposed new ones. Include node-level detail only when it explains a decision."
-                },
-                "plan": {
-                    "type": "string",
-                    "description": "Deprecated — use `body`. Accepted for backwards compatibility."
-                }
-            },
-            "required": [
-                "title",
-                "body"
-            ]
-        }
-    },
-    {
         "name": "ask_user",
         "description": "Ask the user one or more multiple-choice questions and wait for their answer. Use ONLY when a requirement is genuinely ambiguous and choosing wrong would cause real rework — e.g. multiple valid Blueprint approaches, an unclear target asset/graph, or a destructive/irreversible change. First explore with read-only tools; ask only what you cannot determine yourself. Do NOT use this to request permission to do what the user already asked, and do NOT use it as a reflex to avoid simple decisions. The user can always pick 'Other' and type a custom answer. If no user is available the tool returns immediately and you should proceed on your best judgment.",
         "input_schema": {

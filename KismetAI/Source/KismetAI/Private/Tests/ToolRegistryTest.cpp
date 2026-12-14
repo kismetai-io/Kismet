@@ -7,7 +7,7 @@
 //
 // The lists below were transcribed from KismetAIAgent.cpp before the tables were
 // deleted:
-//   MutationToolNames, ReadOnlyToolNames, IsToolAllowedInPlanMode,
+//   MutationToolNames, ReadOnlyToolNames, the plan-mode allowlist,
 //   the truncation if/else chain, the adaptive max_tokens classification,
 //   and the discover_tools CategoryMap.
 
@@ -41,21 +41,21 @@ namespace
 		TEXT("discover_tools"),
 	};
 
-	// IsToolAllowedInPlanMode's full list. Note the last three never actually
-	// reach the plan gate — enter_plan_mode, exit_plan_mode and update_todos are
-	// handled and returned earlier in ExecuteTool — so only the first ten are
-	// behaviourally load-bearing.
-	const TCHAR* const OldPlanModeAllowed[] = {
+	// The former plan-mode allowlist, which is what a read-only run permits
+	// now. update_todos never reaches the gate (it is handled earlier in
+	// ExecuteTool), so only the first ten are behaviourally load-bearing. The
+	// list once ended with enter_plan_mode and exit_plan_mode; those tools are
+	// gone, because read-only is an input of the run and not a tool.
+	const TCHAR* const OldReadOnlyAllowed[] = {
 		TEXT("read_blueprint"), TEXT("read_material"), TEXT("read_widget"),
 		TEXT("search_assets"), TEXT("get_references"), TEXT("inspect_class"),
 		TEXT("search_nodes"), TEXT("read_source"), TEXT("read_logs"),
 		TEXT("discover_tools"),
-		TEXT("enter_plan_mode"), TEXT("exit_plan_mode"), TEXT("update_todos"),
+		TEXT("update_todos"),
 	};
 
-	// Tools handled before the plan gate, so the gate's verdict on them is moot.
+	// Tools handled before the read-only gate, so its verdict on them is moot.
 	const TCHAR* const GateBypassingTools[] = {
-		TEXT("enter_plan_mode"), TEXT("exit_plan_mode"),
 		TEXT("ask_user"), TEXT("update_todos"),
 	};
 
@@ -156,11 +156,11 @@ bool FRegistry_ReadOnlySetParity::RunTest(const FString& Parameters)
 	return true;
 }
 
-// Plan mode is the one place where deriving from capability could quietly widen
+// A read-only run is the one place where deriving from capability could quietly widen
 // what the agent may do, so it gets an exact comparison for every tool the gate
 // can actually see.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegistry_PlanModeGateParity, "KismetAI.ToolRegistry.PlanModeGateParity", ToolRegTestFlags)
-bool FRegistry_PlanModeGateParity::RunTest(const FString& Parameters)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegistry_ReadOnlyGateParity, "KismetAI.ToolRegistry.ReadOnlyGateParity", ToolRegTestFlags)
+bool FRegistry_ReadOnlyGateParity::RunTest(const FString& Parameters)
 {
 	for (const FString& Tool : FKismetAIToolRegistry::GetAllNames())
 	{
@@ -168,20 +168,20 @@ bool FRegistry_PlanModeGateParity::RunTest(const FString& Parameters)
 		{
 			continue;  // returned before the gate; its verdict is unobservable
 		}
-		const bool bOld = InList(OldPlanModeAllowed, UE_ARRAY_COUNT(OldPlanModeAllowed), Tool);
-		TestEqual(*FString::Printf(TEXT("%s plan-mode verdict"), *Tool),
-			FKismetAIToolRegistry::IsAllowedInPlanMode(Tool), bOld);
+		const bool bOld = InList(OldReadOnlyAllowed, UE_ARRAY_COUNT(OldReadOnlyAllowed), Tool);
+		TestEqual(*FString::Printf(TEXT("%s read-only verdict"), *Tool),
+			FKismetAIToolRegistry::IsReadOnlySafe(Tool), bOld);
 	}
 
 	// Named explicitly because they are the ones most likely to be reclassified
-	// by accident: compiling writes the generated class, and plan mode has always
-	// refused it.
-	TestFalse(TEXT("compile_blueprint stays refused in plan mode"),
-		FKismetAIToolRegistry::IsAllowedInPlanMode(TEXT("compile_blueprint")));
-	TestFalse(TEXT("compile_material stays refused in plan mode"),
-		FKismetAIToolRegistry::IsAllowedInPlanMode(TEXT("compile_material")));
+	// by accident: compiling writes the generated class, so a read-only run
+	// refuses it.
+	TestFalse(TEXT("compile_blueprint stays refused in a read-only run"),
+		FKismetAIToolRegistry::IsReadOnlySafe(TEXT("compile_blueprint")));
+	TestFalse(TEXT("compile_material stays refused in a read-only run"),
+		FKismetAIToolRegistry::IsReadOnlySafe(TEXT("compile_material")));
 	TestFalse(TEXT("an unknown tool fails closed"),
-		FKismetAIToolRegistry::IsAllowedInPlanMode(TEXT("no_such_tool")));
+		FKismetAIToolRegistry::IsReadOnlySafe(TEXT("no_such_tool")));
 	return true;
 }
 
@@ -290,47 +290,9 @@ bool FRegistry_FlagsAreExclusive::RunTest(const FString& Parameters)
 		if (!D) { continue; }
 		TestFalse(*FString::Printf(TEXT("%s is not both mutation and read"), *Tool),
 			D->bIsMutation && D->bIsIdempotentRead);
-		// A mutation must never be permitted in plan mode.
-		TestFalse(*FString::Printf(TEXT("%s: mutation implies plan-mode refusal"), *Tool),
-			D->bIsMutation && D->IsAllowedInPlanMode());
+		// A mutation must never be permitted in a read-only run.
+		TestFalse(*FString::Printf(TEXT("%s: mutation implies read-only refusal"), *Tool),
+			D->bIsMutation && D->IsReadOnlySafe());
 	}
-	return true;
-}
-
-// F8b: what enter_plan_mode ADVERTISES to the model and what the plan gate
-// ENFORCES must be the same set. They were not — the hand-written advertised
-// list omitted read_material and read_widget, which the gate has always
-// permitted, so the model planned blind to materials and widgets on every plan
-// phase. Both now derive from the registry; this pins them together.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegistry_PlanModeAdvertisedMatchesEnforced, "KismetAI.ToolRegistry.PlanModeAdvertisedMatchesEnforced", ToolRegTestFlags)
-bool FRegistry_PlanModeAdvertisedMatchesEnforced::RunTest(const FString& Parameters)
-{
-	// What enter_plan_mode tells the model (it drops enter_plan_mode itself,
-	// since the model is already in plan mode).
-	TArray<FString> Advertised = FKismetAIToolRegistry::GetPlanModeAllowedNames();
-	Advertised.Remove(TEXT("enter_plan_mode"));
-
-	for (const FString& Tool : Advertised)
-	{
-		TestTrue(*FString::Printf(TEXT("advertised '%s' is actually permitted"), *Tool),
-			FKismetAIToolRegistry::IsAllowedInPlanMode(Tool));
-	}
-
-	for (const FString& Tool : FKismetAIToolRegistry::GetAllNames())
-	{
-		if (Tool == TEXT("enter_plan_mode")) { continue; }
-		if (FKismetAIToolRegistry::IsAllowedInPlanMode(Tool))
-		{
-			TestTrue(*FString::Printf(TEXT("permitted '%s' is actually advertised"), *Tool),
-				Advertised.Contains(Tool));
-		}
-	}
-
-	// The two the old hand-written list silently dropped.
-	TestTrue(TEXT("read_material is advertised in plan mode"), Advertised.Contains(TEXT("read_material")));
-	TestTrue(TEXT("read_widget is advertised in plan mode"), Advertised.Contains(TEXT("read_widget")));
-	// And the things that must never appear.
-	TestFalse(TEXT("write_blueprint is never advertised"), Advertised.Contains(TEXT("write_blueprint")));
-	TestFalse(TEXT("compile_blueprint is never advertised"), Advertised.Contains(TEXT("compile_blueprint")));
 	return true;
 }

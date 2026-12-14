@@ -14,43 +14,44 @@ constexpr auto PolicyFlags = EAutomationTestFlags::EditorContext | EAutomationTe
 
 namespace
 {
-	FPolicyContext Ctx(const TCHAR* Tool, bool bPlanMode = false, bool bInteractive = true)
+	FPolicyContext Ctx(const TCHAR* Tool, bool bReadOnly = false, bool bInteractive = true)
 	{
 		FPolicyContext C;
 		C.ToolName = Tool;
-		C.bPlanModeActive = bPlanMode;
+		C.bReadOnly = bReadOnly;
 		C.bInteractiveAllowed = bInteractive;
 		return C;
 	}
 }
 
-// Rule 1: plan mode is read-only, derived from capability rather than a list.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPolicy_PlanModeIsReadOnly, "KismetAI.ToolPolicy.PlanModeIsReadOnly", PolicyFlags)
-bool FPolicy_PlanModeIsReadOnly::RunTest(const FString& Parameters)
+// Rule 1: a read-only run does not mutate, derived from capability rather than a list.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPolicy_ReadOnlyRunRefusesMutations, "KismetAI.ToolPolicy.ReadOnlyRunRefusesMutations", PolicyFlags)
+bool FPolicy_ReadOnlyRunRefusesMutations::RunTest(const FString& Parameters)
 {
 	FKismetAIDefaultToolPolicy P;
 
-	TestTrue(TEXT("mutations refused in plan mode"),
+	TestTrue(TEXT("mutations refused in a read-only run"),
 		P.Evaluate(Ctx(TEXT("edit_blueprint"), /*plan=*/true)).Decision == EPolicyDecision::Deny);
-	TestTrue(TEXT("reads allowed in plan mode"),
+	TestTrue(TEXT("reads allowed in a read-only run"),
 		P.Evaluate(Ctx(TEXT("read_blueprint"), true)).Decision == EPolicyDecision::Allow);
-	TestTrue(TEXT("materials readable in plan mode"),
+	TestTrue(TEXT("materials readable in a read-only run"),
 		P.Evaluate(Ctx(TEXT("read_material"), true)).Decision == EPolicyDecision::Allow);
-	TestTrue(TEXT("widgets readable in plan mode"),
+	TestTrue(TEXT("widgets readable in a read-only run"),
 		P.Evaluate(Ctx(TEXT("read_widget"), true)).Decision == EPolicyDecision::Allow);
 
-	// compile writes the generated class, and plan mode has always refused it.
-	TestTrue(TEXT("compile refused in plan mode"),
+	// compile writes the generated class, so it is refused too.
+	TestTrue(TEXT("compile refused in a read-only run"),
 		P.Evaluate(Ctx(TEXT("compile_blueprint"), true)).Decision == EPolicyDecision::Deny);
 
-	// Outside plan mode the same calls are fine.
-	TestTrue(TEXT("mutations allowed outside plan mode"),
+	// Outside a read-only run the same calls are fine.
+	TestTrue(TEXT("mutations allowed outside a read-only run"),
 		P.Evaluate(Ctx(TEXT("edit_blueprint"), false)).Decision == EPolicyDecision::Allow);
 
 	// The denial has to tell the model what to do instead.
 	const FPolicyVerdict Denied = P.Evaluate(Ctx(TEXT("edit_blueprint"), true));
 	TestTrue(TEXT("denial names the tool"), Denied.Reason.Contains(TEXT("edit_blueprint")));
-	TestTrue(TEXT("and says what to do next"), Denied.Reason.Contains(TEXT("exit_plan_mode")));
+	TestTrue(TEXT("and says what to do next"), Denied.Reason.Contains(TEXT("propose")));
+	TestEqual(TEXT("with the read-only code"), Denied.ErrorCode, FString(TEXT("READ_ONLY_RUN")));
 	return true;
 }
 
@@ -101,8 +102,8 @@ bool FPolicy_HeadlessAskIsNotPermission::RunTest(const FString& Parameters)
 	TestTrue(TEXT("reads proceed headless"),
 		P.Evaluate(Ctx(TEXT("read_blueprint"), false, false)).Decision == EPolicyDecision::Allow);
 
-	// But plan mode still refuses — that is a rule, not a prompt.
-	TestTrue(TEXT("plan mode still refuses headless"),
+	// But a read-only run still refuses — that is a rule, not a prompt.
+	TestTrue(TEXT("a read-only run still refuses headless"),
 		P.Evaluate(Ctx(TEXT("edit_blueprint"), /*plan=*/true, /*interactive=*/false)).Decision
 			== EPolicyDecision::Deny);
 	return true;
@@ -124,8 +125,8 @@ bool FPolicy_SessionGrantSuppressesAsk::RunTest(const FString& Parameters)
 	TestTrue(TEXT("and covers other tools with the same capability"),
 		P.Evaluate(Ctx(TEXT("write_blueprint"))).Decision == EPolicyDecision::Allow);
 
-	// A grant does NOT override plan mode — that is a different rule, checked first.
-	TestTrue(TEXT("a grant cannot unlock plan mode"),
+	// A grant does NOT override a read-only run — that is a different rule, checked first.
+	TestTrue(TEXT("a grant cannot unlock a read-only run"),
 		P.Evaluate(Ctx(TEXT("edit_blueprint"), /*plan=*/true)).Decision == EPolicyDecision::Deny);
 
 	P.ClearSessionGrants();

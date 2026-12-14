@@ -1588,8 +1588,8 @@ void FKismetAIModule::NotifyAgentRunComplete(const FString& Status)
 		return;
 	}
 
-	// Only an accepted answer or a prepared plan is a successful handoff.
-	const bool bSuccess = Status == TEXT("completed") || Status == TEXT("plan_ready");
+	// Only an accepted answer is a successful handoff.
+	const bool bSuccess = Status == TEXT("completed");
 
 	// 1. In-editor toast (bottom-right). Cross-platform via Slate.
 	{
@@ -3599,7 +3599,7 @@ bool FKismetAIModule::ServeToolRoute(const TCHAR* ToolName, const TCHAR* Mode, c
 	Ctx.Caller = Caller;
 	Ctx.Arguments = Arguments;
 	Ctx.RequestBody = Body;
-	Ctx.bPlanModeActive = false;      // plan mode is agent-run state
+	Ctx.bReadOnly = false;      // read-only is an input of an agent run
 	Ctx.bInteractiveAllowed = false;  // nobody can answer an Ask on a REST call
 	Ctx.DefaultMaxResultChars = AgentConfig.MaxToolResultChars;
 	// REST has no cancellation source yet; the token is still the one
@@ -8979,8 +8979,15 @@ FKismetAIModule::FExternalSubmit FKismetAIModule::SubmitExternalRun(const FHttpS
 	Body->TryGetStringField(TEXT("session_id"), RequestedSessionId);
 	FString TargetBlueprint;
 	Body->TryGetStringField(TEXT("blueprint"), TargetBlueprint);
+	// 'read_only': true starts a run that may inspect and propose but not
+	// change the project, whatever authority the caller holds.
+	bool bReadOnly = false;
+	if (Body->HasField(TEXT("read_only")) && !Body->TryGetBoolField(TEXT("read_only"), bReadOnly))
+	{
+		return Refuse(400, TEXT("invalid_read_only"), TEXT("'read_only' must be a boolean."));
+	}
 	const FString Fingerprint = KismetAIExternalRuns::FingerprintRequest(Input, RequestedSessionId, TargetBlueprint, RunConfig.MaxSteps)
-		+ TEXT("|") + CondenseJsonObject(RunConfig.RunLimits.ToJson());
+		+ TEXT("|") + CondenseJsonObject(RunConfig.RunLimits.ToJson()) + (bReadOnly ? TEXT("|read_only") : TEXT(""));
 
 	if (!ClientRequestId.IsEmpty())
 	{
@@ -9066,6 +9073,7 @@ FKismetAIModule::FExternalSubmit FKismetAIModule::SubmitExternalRun(const FHttpS
 		: MakeShared<FKismetAIAgent, ESPMode::ThreadSafe>(MakeUnique<FKismetAIModuleToolInvoker>(*this), RunConfig);
 	// Reached only through WithAuth: the X-Kismet-Token check passed.
 	Agent->SetCallerContext(FKismetAICallerContext::Verified(EKismetAIEntryPoint::HttpAgentRun, TEXT("x-kismet-token")));
+	Agent->SetReadOnly(bReadOnly);
 	const FKismetAIAdmission Admission = Session->TryAdmit(EKismetAIRunOrigin::HttpAgentRun, Agent);
 	if (!Admission.IsAdmitted())
 	{
