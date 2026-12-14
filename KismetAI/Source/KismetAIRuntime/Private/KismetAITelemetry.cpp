@@ -812,6 +812,11 @@ void KismetAITelemetry::ReportRunEnded(const FRunEndPayload& P)
 	Body->SetNumberField(TEXT("cache_read_tokens"), P.CacheReadTokens);
 	Body->SetNumberField(TEXT("cache_creation_tokens"), P.CacheCreationTokens);
 	Body->SetNumberField(TEXT("cost_usd"), P.CostUSD);
+	if (!P.Verification.IsEmpty())
+	{
+		Body->SetStringField(TEXT("verification"), P.Verification);
+		Body->SetNumberField(TEXT("changed_asset_count"), P.ChangedAssetCount);
+	}
 	if (!P.ErrorMessage.IsEmpty())
 	{
 		Body->SetStringField(TEXT("error_message"), SanitizeForTelemetry(P.ErrorMessage).Left(2000));

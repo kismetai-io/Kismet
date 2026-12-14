@@ -496,6 +496,25 @@ bool FDiagnostics_RunTelemetryFields::RunTest(const FString& Parameters)
 	TestEqual(TEXT("cost kept"), ProjectedEnd->GetNumberField(TEXT("cost_usd")), 0.042);
 	TestFalse(TEXT("free-text error dropped"), ProjectedEnd->HasField(TEXT("error_message")));
 
+	// Verification is a closed vocabulary: every value survives, anything else
+	// (a path, prose, a near miss) is dropped with its key.
+	for (const FString& Value : KismetAIRunVerification::Values())
+	{
+		auto Body = MakeShared<FJsonObject>();
+		Body->SetStringField(TEXT("verification"), Value);
+		Body->SetNumberField(TEXT("changed_asset_count"), 2);
+		const auto Projected = KismetAIDiagnostics::SafeProjection(Body);
+		TestEqual(FString::Printf(TEXT("verification %s kept"), *Value), Projected->GetStringField(TEXT("verification")), Value);
+		TestEqual(TEXT("changed_asset_count kept"), Projected->GetNumberField(TEXT("changed_asset_count")), 2.0);
+	}
+	TestEqual(TEXT("five verification values"), KismetAIRunVerification::Values().Num(), 5);
+	for (const TCHAR* Hostile : { TEXT("/Game/DIAGNOSTIC_PRIVATE_ASSET"), TEXT("Verified"), TEXT("verified because DIAGNOSTIC"), TEXT("completed") })
+	{
+		auto Body = MakeShared<FJsonObject>();
+		Body->SetStringField(TEXT("verification"), Hostile);
+		TestFalse(FString::Printf(TEXT("verification %s dropped"), Hostile), KismetAIDiagnostics::SafeProjection(Body)->HasField(TEXT("verification")));
+	}
+
 	for (const TCHAR* Model : { TEXT("openrouter/deepseek/deepseek-chat"), TEXT("qwen3:32b"), TEXT("gpt-5.5-codex") })
 	{
 		auto Body = MakeShared<FJsonObject>();

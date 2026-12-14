@@ -65,6 +65,11 @@ namespace KismetAITelemetry
 		// KismetAIApiFailure reason of the model call that ended a failed run.
 		// Empty when no model call failed. Sent as stop_reason in its place.
 		FString FailureReason;
+		// KismetAIRunVerification value: verified, partial, unverified,
+		// no_change or failed. Empty leaves the field out.
+		FString Verification;
+		// Assets this run changed in memory.
+		int32 ChangedAssetCount = 0;
 	};
 
 	// Module entry / exit ---------------------------------------------------
