@@ -237,16 +237,25 @@ FString FKismetAICurlModelClient::BuildCurlArgs(
 	const FString& Url,
 	const FString& ConfigPath,
 	const FString& BodyPath,
-	const FString& OutputPath)
+	const FString& OutputPath,
+	int32 IdleTimeoutSeconds)
 {
+	// Timeouts. A fixed --max-time 300 used to end every call at five minutes,
+	// streaming or not: a long reasoning turn or a slow local model was cut
+	// mid-answer (HTTP 200, curl exit 28). The limit that matters is silence:
+	// --speed-limit 1 --speed-time N aborts after N seconds with no bytes, which
+	// covers both the wait for the first byte and a stalled stream, while a
+	// stream that keeps sending (thinking deltas, pings) runs as long as it
+	// needs. --max-time stays as a ceiling for a stream that never ends.
+	IdleTimeoutSeconds = FMath::Max(IdleTimeoutSeconds, 30);
 	// Double-quoted args, split by CreateProc (not /bin/sh) — see CallLLMOnce.
 	return FString::Printf(
-		TEXT("-sS --no-buffer --connect-timeout 10 --max-time 300 -X POST \"%s\" ")
+		TEXT("-sS --no-buffer --connect-timeout %d --speed-limit 1 --speed-time %d --max-time %d -X POST \"%s\" ")
 		TEXT("--config \"%s\" ")
 		TEXT("-d \"@%s\" ")
 		TEXT("-o \"%s\" ")
 		TEXT("-w \"%%{http_code} %%{time_connect}\""),
-		*Url, *ConfigPath, *BodyPath, *OutputPath);
+		ConnectTimeoutSeconds, IdleTimeoutSeconds, MaxCallSeconds, *Url, *ConfigPath, *BodyPath, *OutputPath);
 }
 
 TSharedPtr<FJsonObject> FKismetAICurlModelClient::ParseErrorJson(const FString& Body)
@@ -405,7 +414,9 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 	// Bypassing /bin/sh removes the single-quote escape hazard the previous
 	// shell-wrapped invocation had (any single quote inside Url, BodyPath, or
 	// a header value terminated the quoted region).
-	const FString Args = BuildCurlArgs(Url, ConfigPath, BodyPath, OutputPath);
+	const FString Args = BuildCurlArgs(Url, ConfigPath, BodyPath, OutputPath,
+		KismetAIProviders::IsSelfHosted(KismetAIProviders::ResolveProfile(Config))
+			? SelfHostedIdleTimeoutSeconds : CloudIdleTimeoutSeconds);
 
 #if PLATFORM_WINDOWS
 	// Windows ships curl.exe in System32 since Windows 10 1803.
@@ -583,13 +594,10 @@ void FKismetAIStreamDecoder::Feed(const uint8* Bytes, int64 Length)
 
 void FKismetAIStreamDecoder::Finish()
 {
-	if (bAnyBytes && !bLastByteWasNewline)
-	{
-		const uint8 Newline = '\n';
-		Parser.Feed(&Newline, 1);
-		bLastByteWasNewline = true;
-		DispatchPending();
-	}
+	if (!bAnyBytes) { return; }
+	Parser.Flush();
+	bLastByteWasNewline = true;
+	DispatchPending();
 }
 
 void FKismetAIStreamDecoder::DispatchPending()
@@ -649,6 +657,27 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 		// Note: retry-after header is not available via curl subprocess.
 		// The retry logic uses default backoff which is sufficient.
 
+		// HTTP 200, then curl failed: the stream was cut or stalled after the
+		// provider had started answering. An error event the provider sent
+		// before closing names the cause; otherwise curl's exit code does.
+		// Either way the attempt is retryable: nothing partial was committed.
+		if (ResponseCode == 200 && bExecOk && ExitCode != 0 && !bCancelled)
+		{
+			FString StreamMessage;
+			FString StreamCode;
+			const bool bProviderError = State.HasStreamError(StreamMessage, StreamCode);
+			const FString Network = KismetAIApiFailure::ReasonForCurlExit(ExitCode);
+			Outcome.ErrorType = bProviderError && !StreamCode.IsEmpty() ? StreamCode
+				: (Network.IsEmpty() ? FString(TEXT("connection_error")) : Network);
+			Outcome.ErrorMessage = bProviderError && !StreamMessage.IsEmpty() ? StreamMessage
+				: KismetAIApiFailure::TransportMessage(ExitCode, ResponseCode);
+			Outcome.Result = Outcome.ErrorType == TEXT("malformed_tool_arguments")
+				? EModelCallResult::FatalError : EModelCallResult::RetryableError;
+			KismetAIApiFailure::MarkAttempt(Outcome, bExecOk, ExitCode, ResponseCode, ConnectSeconds);
+			if (bProviderError) Outcome.FailureReason = KismetAIApiFailure::ReasonForError(Outcome.ErrorType, Outcome.ErrorMessage);
+			return Outcome;
+		}
+
 		// Try to parse error body via provider (extracts error.type + error.message).
 		const TSharedPtr<FJsonObject> ErrorJson = ParseErrorJson(RawBody);
 		if (ErrorJson.IsValid())
@@ -657,13 +686,14 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 		}
 
 		// If no error message was extracted (e.g. curl connection failure with no response),
-		// provide a user-friendly message instead of raw curl output
+		// say which kind of network failure it was instead of raw curl output.
 		if (Outcome.ErrorMessage.IsEmpty() && ExitCode != 0)
 		{
-			Outcome.ErrorMessage = TEXT("Could not connect to the selected model provider — check its address and your connection");
+			Outcome.ErrorMessage = KismetAIApiFailure::TransportMessage(ExitCode, ResponseCode);
 			if (Outcome.ErrorType.IsEmpty())
 			{
-				Outcome.ErrorType = TEXT("connection_error");
+				const FString Network = KismetAIApiFailure::ReasonForCurlExit(ExitCode);
+				Outcome.ErrorType = Network.IsEmpty() ? FString(TEXT("connection_error")) : Network;
 			}
 		}
 
@@ -698,7 +728,41 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 	// usage, but never dispatch partial tool calls as a successful response.
 	FString StreamErrorMessage;
 	FString StreamErrorCode;
-	if (State.HasStreamError(StreamErrorMessage, StreamErrorCode))
+	bool bStreamError = State.HasStreamError(StreamErrorMessage, StreamErrorCode);
+	bool bStreamComplete = false;
+	if (!bStreamError && (!Outcome.Response.IsValid()
+		|| !Outcome.Response->TryGetBoolField(TEXT("stream_complete"), bStreamComplete) || !bStreamComplete))
+	{
+		// A 200 body that is one JSON object, not SSE: some gateways and local
+		// servers answer an error, or a whole non-streamed completion, this way.
+		// Report what it says instead of a cut stream retried six times.
+		const FString Trimmed = RawOutput.TrimStartAndEnd();
+		TSharedPtr<FJsonObject> BodyJson;
+		if (Trimmed.StartsWith(TEXT("{")))
+		{
+			TSharedRef<TJsonReader<>> BodyReader = TJsonReaderFactory<>::Create(Trimmed);
+			if (FJsonSerializer::Deserialize(BodyReader, BodyJson) && BodyJson.IsValid())
+			{
+				FModelCallOutcome Parsed;
+				Provider.ParseErrorBody(BodyJson, Parsed);
+				if (!Parsed.ErrorMessage.IsEmpty() || !Parsed.ErrorType.IsEmpty())
+				{
+					bStreamError = true;
+					StreamErrorMessage = Parsed.ErrorMessage;
+					StreamErrorCode = Parsed.ErrorType;
+				}
+				else
+				{
+					Outcome.Result = EModelCallResult::FatalError;
+					Outcome.ErrorType = TEXT("non_stream_response");
+					Outcome.ErrorMessage = TEXT("The model provider answered without streaming, which this plugin needs. Check that the base URL points at the provider's API endpoint and that it supports streamed responses.");
+					KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StageStream);
+					return Outcome;
+				}
+			}
+		}
+	}
+	if (bStreamError)
 	{
 		Outcome.Result = EModelCallResult::RetryableError;
 		Outcome.HttpStatusCode = 200;
@@ -717,9 +781,7 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 		KismetAIApiFailure::Mark(Outcome, KismetAIApiFailure::StageStream);
 		return Outcome;
 	}
-	bool bStreamComplete = false;
-	if (!Outcome.Response.IsValid()
-		|| !Outcome.Response->TryGetBoolField(TEXT("stream_complete"), bStreamComplete) || !bStreamComplete)
+	if (!bStreamComplete)
 	{
 		Outcome.Result = EModelCallResult::RetryableError;
 		Outcome.ErrorType = TEXT("incomplete_stream");
@@ -917,7 +979,8 @@ FModelCallOutcome FKismetAICurlModelClient::RunRetryLoop(
 		// other retryable categories use Config.MaxRetries. Break out as soon
 		// as we've spent the budget so callers don't see N failed attempts
 		// when the budget was 1.
-		const int32 EffectiveMaxRetries = FKismetAIAgent::GetMaxRetriesForResult(Outcome.Result, Config);
+		const int32 EffectiveMaxRetries = FMath::Min(FKismetAIAgent::GetMaxRetriesForResult(Outcome.Result, Config),
+			KismetAIApiFailure::MaxRetriesFor(Outcome, Config.MaxRetries));
 		if (Attempt >= EffectiveMaxRetries)
 		{
 			KISMETAI_LOG(LogKismetAIAgent, Error, TEXT("API call failed after %d retries (last status=%d, result=%d)"),
