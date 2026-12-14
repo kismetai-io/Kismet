@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
 	"Version": 4,
-	"VersionName": "0.10.4",
+	"VersionName": "0.10.5",
 	"FriendlyName": "Kismet",
 	"Description": "Kismet \u2014 AI Blueprint authoring for Unreal Engine",
 	"Category": "Editor",
