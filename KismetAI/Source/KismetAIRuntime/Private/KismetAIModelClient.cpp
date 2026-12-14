@@ -249,6 +249,22 @@ FString FKismetAICurlModelClient::BuildCurlArgs(
 		*Url, *ConfigPath, *BodyPath, *OutputPath);
 }
 
+TSharedPtr<FJsonObject> FKismetAICurlModelClient::ParseErrorJson(const FString& Body)
+{
+	TSharedPtr<FJsonValue> Root;
+	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Body);
+	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid()) return nullptr;
+	if (Root->Type == EJson::Object) return Root->AsObject();
+	if (Root->Type == EJson::Array)
+	{
+		for (const TSharedPtr<FJsonValue>& Element : Root->AsArray())
+		{
+			if (Element.IsValid() && Element->Type == EJson::Object) return Element->AsObject();
+		}
+	}
+	return nullptr;
+}
+
 void FKismetAICurlModelClient::ParseWriteOut(const FString& StdOut, int32& OutResponseCode, double& OutConnectSeconds)
 {
 	OutResponseCode = 0;
@@ -634,9 +650,8 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 		// The retry logic uses default backoff which is sufficient.
 
 		// Try to parse error body via provider (extracts error.type + error.message).
-		TSharedPtr<FJsonObject> ErrorJson;
-		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(RawBody);
-		if (FJsonSerializer::Deserialize(Reader, ErrorJson))
+		const TSharedPtr<FJsonObject> ErrorJson = ParseErrorJson(RawBody);
+		if (ErrorJson.IsValid())
 		{
 			Provider.ParseErrorBody(ErrorJson, Outcome);
 		}
