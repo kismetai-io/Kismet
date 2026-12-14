@@ -3,6 +3,7 @@
 
 #include "KismetAIUpdater.h"
 #include "KismetAILog.h"
+#include "KismetAIVersion.h"
 
 #include "Async/Async.h"
 #include "Dom/JsonObject.h"
@@ -69,6 +70,15 @@ FString FKismetAIUpdater::GetSelfUpdateDisabledMessage()
 	return TEXT("This copy of Kismet was installed from Fab. Update it from the Epic Games Launcher.");
 }
 
+const TArray<FString>& FKismetAIUpdater::FailureCodes()
+{
+	static const TArray<FString> Codes = {
+		TEXT("self_update_disabled"), TEXT("manifest_unreachable"), TEXT("manifest_http_error"), TEXT("manifest_invalid"),
+		TEXT("install_busy"), TEXT("plugin_dir_missing"), TEXT("download_unreachable"), TEXT("download_http_error"),
+		TEXT("download_empty"), TEXT("download_write_failed"), TEXT("extract_failed"), TEXT("apply_failed")};
+	return Codes;
+}
+
 namespace
 {
 	// Re-entry guard for InstallAsync. One install at a time. The lock only
@@ -79,41 +89,6 @@ namespace
 	// caller of InstallAsync to race against.
 	static FCriticalSection InstallLock;
 	static bool bInstallInProgress = false;
-
-	// Strip a leading 'v' from semver tags. "v0.1.7" -> "0.1.7".
-	FString NormalizeVersion(const FString& In)
-	{
-		FString S = In;
-		S.TrimStartAndEndInline();
-		if (S.StartsWith(TEXT("v"), ESearchCase::IgnoreCase)) S.RightChopInline(1);
-		return S;
-	}
-
-	// Three-component numeric semver compare. Missing components are treated as 0.
-	// Returns -1 if A<B, 0 if equal, +1 if A>B. Pre-release suffixes ignored.
-	int32 CompareSemver(const FString& A, const FString& B)
-	{
-		auto SplitNums = [](const FString& V) -> TArray<int32>
-		{
-			TArray<int32> Out;
-			FString Core = V;
-			int32 DashIdx;
-			if (Core.FindChar('-', DashIdx)) Core.LeftInline(DashIdx);
-			TArray<FString> Parts;
-			Core.ParseIntoArray(Parts, TEXT("."), true);
-			for (const FString& P : Parts) Out.Add(FCString::Atoi(*P));
-			while (Out.Num() < 3) Out.Add(0);
-			return Out;
-		};
-		TArray<int32> Av = SplitNums(NormalizeVersion(A));
-		TArray<int32> Bv = SplitNums(NormalizeVersion(B));
-		for (int32 i = 0; i < 3; ++i)
-		{
-			if (Av[i] < Bv[i]) return -1;
-			if (Av[i] > Bv[i]) return  1;
-		}
-		return 0;
-	}
 
 	// Resolve target absolute path from a staged file's relative path. The release
 	// zip layout wraps everything under a top-level "KismetAI/" folder (see
@@ -175,12 +150,12 @@ FString FKismetAIUpdater::GetCurrentEngineVersion()
 void FKismetAIUpdater::CheckAsync(TFunction<void(FKismetAIUpdateInfo)> OnDone)
 {
 	FKismetAIUpdateInfo Seed;
-	TSharedPtr<IPlugin> P = IPluginManager::Get().FindPlugin(TEXT("KismetAI"));
-	Seed.CurrentVersion = P.IsValid() ? P->GetDescriptor().VersionName : FString();
+	Seed.CurrentVersion = KismetAIVersion::Current();
 
 	if (!IsSelfUpdateEnabled())
 	{
 		Seed.ErrorMessage = GetSelfUpdateDisabledMessage();
+		Seed.FailureCode = TEXT("self_update_disabled");
 		OnDone(MoveTemp(Seed));
 		return;
 	}
@@ -199,6 +174,7 @@ void FKismetAIUpdater::CheckAsync(TFunction<void(FKismetAIUpdateInfo)> OnDone)
 			if (!bOk || !Resp.IsValid())
 			{
 				Info.ErrorMessage = TEXT("Network error fetching update manifest.");
+				Info.FailureCode = TEXT("manifest_unreachable");
 				UpdaterRunOnGameThread([Info, OnDone]() { OnDone(Info); });
 				return;
 			}
@@ -206,6 +182,7 @@ void FKismetAIUpdater::CheckAsync(TFunction<void(FKismetAIUpdateInfo)> OnDone)
 			if (Code < 200 || Code >= 300)
 			{
 				Info.ErrorMessage = FString::Printf(TEXT("Manifest HTTP %d."), Code);
+				Info.FailureCode = TEXT("manifest_http_error");
 				UpdaterRunOnGameThread([Info, OnDone]() { OnDone(Info); });
 				return;
 			}
@@ -216,6 +193,7 @@ void FKismetAIUpdater::CheckAsync(TFunction<void(FKismetAIUpdateInfo)> OnDone)
 			if (!FJsonSerializer::Deserialize(R, Root) || !Root.IsValid())
 			{
 				Info.ErrorMessage = TEXT("Manifest JSON parse failed.");
+				Info.FailureCode = TEXT("manifest_invalid");
 				UpdaterRunOnGameThread([Info, OnDone]() { OnDone(Info); });
 				return;
 			}
@@ -223,6 +201,7 @@ void FKismetAIUpdater::CheckAsync(TFunction<void(FKismetAIUpdateInfo)> OnDone)
 			if (!Root->TryGetObjectField(TEXT("latest"), Latest) || !Latest)
 			{
 				Info.ErrorMessage = TEXT("Manifest missing 'latest' field.");
+				Info.FailureCode = TEXT("manifest_invalid");
 				UpdaterRunOnGameThread([Info, OnDone]() { OnDone(Info); });
 				return;
 			}
@@ -232,11 +211,12 @@ void FKismetAIUpdater::CheckAsync(TFunction<void(FKismetAIUpdateInfo)> OnDone)
 			if (Info.LatestVersion.IsEmpty())
 			{
 				Info.ErrorMessage = TEXT("Manifest 'latest.version' missing.");
+				Info.FailureCode = TEXT("manifest_invalid");
 				UpdaterRunOnGameThread([Info, OnDone]() { OnDone(Info); });
 				return;
 			}
 
-			Info.bHasUpdate = CompareSemver(Info.LatestVersion, Info.CurrentVersion) > 0;
+			Info.bHasUpdate = KismetAIVersion::Compare(Info.LatestVersion, Info.CurrentVersion) > 0;
 
 			if (Info.bHasUpdate)
 			{
@@ -274,6 +254,7 @@ void FKismetAIUpdater::CheckAsync(TFunction<void(FKismetAIUpdateInfo)> OnDone)
 	{
 		FKismetAIUpdateInfo Info = Seed;
 		Info.ErrorMessage = TEXT("Failed to start update check request.");
+		Info.FailureCode = TEXT("manifest_unreachable");
 		OnDone(Info);
 	}
 }
@@ -472,11 +453,11 @@ namespace
 	}
 }
 
-void FKismetAIUpdater::InstallAsync(const FString& AssetURL, TFunction<void(bool, FString)> OnDone)
+void FKismetAIUpdater::InstallAsync(const FString& AssetURL, TFunction<void(bool, FString, FString)> OnDone)
 {
 	if (!IsSelfUpdateEnabled())
 	{
-		OnDone(false, GetSelfUpdateDisabledMessage());
+		OnDone(false, GetSelfUpdateDisabledMessage(), TEXT("self_update_disabled"));
 		return;
 	}
 
@@ -484,7 +465,7 @@ void FKismetAIUpdater::InstallAsync(const FString& AssetURL, TFunction<void(bool
 		FScopeLock Lock(&InstallLock);
 		if (bInstallInProgress)
 		{
-			OnDone(false, TEXT("An install is already in progress."));
+			OnDone(false, TEXT("An install is already in progress."), TEXT("install_busy"));
 			return;
 		}
 		bInstallInProgress = true;
@@ -494,7 +475,7 @@ void FKismetAIUpdater::InstallAsync(const FString& AssetURL, TFunction<void(bool
 	if (PluginDir.IsEmpty())
 	{
 		bInstallInProgress = false;
-		OnDone(false, TEXT("Plugin install dir not found."));
+		OnDone(false, TEXT("Plugin install dir not found."), TEXT("plugin_dir_missing"));
 		return;
 	}
 
@@ -517,33 +498,33 @@ void FKismetAIUpdater::InstallAsync(const FString& AssetURL, TFunction<void(bool
 	Req->OnProcessRequestComplete().BindLambda(
 		[OnDone, ZipPath, StagedDir, PluginDir](FHttpRequestPtr, FHttpResponsePtr Resp, bool bOk)
 		{
-			auto Finish = [OnDone](bool bSuccess, FString Err)
+			auto Finish = [OnDone](bool bSuccess, FString Err, FString Code)
 			{
 				bInstallInProgress = false;
-				UpdaterRunOnGameThread([OnDone, bSuccess, Err]() { OnDone(bSuccess, Err); });
+				UpdaterRunOnGameThread([OnDone, bSuccess, Err, Code]() { OnDone(bSuccess, Err, Code); });
 			};
 
 			if (!bOk || !Resp.IsValid())
 			{
-				Finish(false, TEXT("Network error downloading update."));
+				Finish(false, TEXT("Network error downloading update."), TEXT("download_unreachable"));
 				return;
 			}
 			const int32 Code = Resp->GetResponseCode();
 			if (Code < 200 || Code >= 300)
 			{
-				Finish(false, FString::Printf(TEXT("Download HTTP %d."), Code));
+				Finish(false, FString::Printf(TEXT("Download HTTP %d."), Code), TEXT("download_http_error"));
 				return;
 			}
 
 			const TArray<uint8>& Bytes = Resp->GetContent();
 			if (Bytes.Num() == 0)
 			{
-				Finish(false, TEXT("Empty download response."));
+				Finish(false, TEXT("Empty download response."), TEXT("download_empty"));
 				return;
 			}
 			if (!FFileHelper::SaveArrayToFile(Bytes, *ZipPath))
 			{
-				Finish(false, FString::Printf(TEXT("Could not write %s"), *ZipPath));
+				Finish(false, FString::Printf(TEXT("Could not write %s"), *ZipPath), TEXT("download_write_failed"));
 				return;
 			}
 
@@ -553,12 +534,12 @@ void FKismetAIUpdater::InstallAsync(const FString& AssetURL, TFunction<void(bool
 				FString Err;
 				if (!ExtractZipToDir(ZipPath, StagedDir, Err))
 				{
-					Finish(false, Err);
+					Finish(false, Err, TEXT("extract_failed"));
 					return;
 				}
 				if (!ApplyStagedTree(StagedDir, PluginDir, Err))
 				{
-					Finish(false, Err);
+					Finish(false, Err, TEXT("apply_failed"));
 					return;
 				}
 
@@ -567,14 +548,14 @@ void FKismetAIUpdater::InstallAsync(const FString& AssetURL, TFunction<void(bool
 				IFileManager::Get().Delete(*ZipPath, false, /*EvenReadOnly=*/true);
 
 				KISMETAI_LOG(LogKismetAIUpdater, Log, TEXT("Update installed. Restart required."));
-				Finish(true, FString());
+				Finish(true, FString(), FString());
 			});
 		});
 
 	if (!Req->ProcessRequest())
 	{
 		bInstallInProgress = false;
-		OnDone(false, TEXT("Failed to start download request."));
+		OnDone(false, TEXT("Failed to start download request."), TEXT("download_unreachable"));
 	}
 }
 

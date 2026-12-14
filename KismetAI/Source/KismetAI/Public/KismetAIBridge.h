@@ -490,14 +490,21 @@ public:
 
 	/** Fetches the manifest, finds an asset matching this engine+platform, then
 	 *  pushes window.onUpdateCheckResult({current, latest, hasUpdate, hasMatchingAsset,
-	 *  url, size, notes, error}) to JS. */
+	 *  url, size, notes, error, source}) to JS. */
 	UFUNCTION()
 	void CheckForUpdate();
 
-	/** Same as CheckForUpdate but only runs once per editor process lifetime.
-	 *  Subsequent calls (e.g. from panel reloads) are no-ops. */
+	/** The launch-time check behind the panel banner. Runs on every panel load
+	 *  until the user closes the banner, then not again this editor session.
+	 *  Never runs in a Fab build. */
 	UFUNCTION()
 	void AutoCheckForUpdate();
+
+	/** The page reports the user's choice on an update prompt: Step is
+	 *  update_accepted or update_dismissed, Source is launch_banner or
+	 *  update_command. Anything else is ignored. */
+	UFUNCTION()
+	void ReportUpdateChoice(const FString& Step, const FString& Source);
 
 	/** Downloads AssetURL, extracts, applies via rename-aside. Pushes
 	 *  window.onUpdateInstallResult({ok, error}) when done. */

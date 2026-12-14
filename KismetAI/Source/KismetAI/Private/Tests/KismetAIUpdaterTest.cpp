@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "KismetAIUpdater.h"
+#include "KismetAIDiagnostics.h"
 
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -194,17 +195,34 @@ bool FKismetAIUpdaterDistributionPolicy::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Check reports the Fab reason"),
 			Info.ErrorMessage, FKismetAIUpdater::GetSelfUpdateDisabledMessage());
 		TestFalse(TEXT("Check never offers an update"), Info.bHasUpdate);
+		TestEqual(TEXT("Check reports a closed failure code"), Info.FailureCode, FString(TEXT("self_update_disabled")));
 	});
 	TestTrue(TEXT("Check answers synchronously, without a request"), bCheckReturned);
 
 	bool bInstallReturned = false;
 	FKismetAIUpdater::InstallAsync(TEXT("https://example.invalid/KismetAI.zip"),
-		[this, &bInstallReturned](bool bOk, FString Err)
+		[this, &bInstallReturned](bool bOk, FString Err, FString Code)
 	{
 		bInstallReturned = true;
 		TestFalse(TEXT("Install is refused"), bOk);
 		TestEqual(TEXT("Install reports the Fab reason"), Err, FKismetAIUpdater::GetSelfUpdateDisabledMessage());
+		TestEqual(TEXT("Install reports a closed failure code"), Code, FString(TEXT("self_update_disabled")));
 	});
 	TestTrue(TEXT("Install answers synchronously"), bInstallReturned);
+	return true;
+}
+
+// update_failed carries a failure code only if SafeProjection keeps it, so
+// every code the updater can report must be on the closed list.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FKismetAIUpdaterFailureCodesAllowlisted,
+	"KismetAI.Updater.FailureCodesAllowlisted", KismetAIUpdaterTestFlags)
+bool FKismetAIUpdaterFailureCodesAllowlisted::RunTest(const FString& Parameters)
+{
+	TestTrue(TEXT("The updater reports failure codes"), FKismetAIUpdater::FailureCodes().Num() > 0);
+	for (const FString& Code : FKismetAIUpdater::FailureCodes())
+	{
+		TestTrue(FString::Printf(TEXT("%s survives SafeProjection"), *Code),
+			KismetAIDiagnostics::AllowsLabel(TEXT("failure_code"), Code));
+	}
 	return true;
 }

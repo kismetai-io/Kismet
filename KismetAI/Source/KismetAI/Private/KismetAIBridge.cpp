@@ -1413,40 +1413,75 @@ namespace
 	}
 }
 
+namespace
+{
+	// Update prompt state for this editor session, shared by every panel.
+	FString GOfferedVersion;      // latest version the last successful check offered
+	FString GAcceptedSource;      // prompt the user accepted the install from
+	bool    bUpdateDismissed = false; // the launch banner was closed: do not offer it again this session
+
+	void RunUpdateCheck(TWeakPtr<SKismetAIPanel> WeakPanel, const FString Source)
+	{
+		FKismetAIUpdater::CheckAsync([WeakPanel, Source](FKismetAIUpdateInfo Info)
+		{
+			if (Info.bHasUpdate)
+			{
+				GOfferedVersion = Info.LatestVersion;
+				KismetAITelemetry::ReportUpdateStep(TEXT("update_available_shown"), Source, Info.LatestVersion);
+			}
+			else if (!Info.FailureCode.IsEmpty())
+			{
+				KismetAITelemetry::ReportUpdateStep(TEXT("update_failed"), Source, FString(), Info.FailureCode);
+			}
+
+			// Build JSON payload via FJsonObject -> string for safe escaping.
+			TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
+			Obj->SetStringField(TEXT("current"),           Info.CurrentVersion);
+			Obj->SetStringField(TEXT("latest"),            Info.LatestVersion);
+			Obj->SetBoolField  (TEXT("hasUpdate"),         Info.bHasUpdate);
+			Obj->SetBoolField  (TEXT("hasMatchingAsset"),  Info.bHasMatchingAsset);
+			Obj->SetStringField(TEXT("url"),               Info.AssetURL);
+			Obj->SetNumberField(TEXT("size"),              static_cast<double>(Info.AssetSizeBytes));
+			Obj->SetStringField(TEXT("notes"),             Info.ReleaseNotes);
+			Obj->SetStringField(TEXT("error"),             Info.ErrorMessage);
+			Obj->SetStringField(TEXT("source"),            Source);
+
+			FString Json;
+			TSharedRef<TJsonWriter<>> W = TJsonWriterFactory<>::Create(&Json);
+			FJsonSerializer::Serialize(Obj, W);
+
+			FString Js = FString::Printf(
+				TEXT("window.onUpdateCheckResult && window.onUpdateCheckResult(%s)"),
+				*Json);
+
+			TSharedPtr<SKismetAIPanel> Panel = WeakPanel.Pin();
+			if (Panel.IsValid()) Panel->ExecuteJavascriptSafe(Js);
+		});
+	}
+}
+
 void UKismetAIBridge::CheckForUpdate()
 {
-	TWeakPtr<SKismetAIPanel> WeakPanel = OwnerPanel;
-	FKismetAIUpdater::CheckAsync([WeakPanel](FKismetAIUpdateInfo Info)
-	{
-		// Build JSON payload via FJsonObject -> string for safe escaping.
-		TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
-		Obj->SetStringField(TEXT("current"),           Info.CurrentVersion);
-		Obj->SetStringField(TEXT("latest"),            Info.LatestVersion);
-		Obj->SetBoolField  (TEXT("hasUpdate"),         Info.bHasUpdate);
-		Obj->SetBoolField  (TEXT("hasMatchingAsset"),  Info.bHasMatchingAsset);
-		Obj->SetStringField(TEXT("url"),               Info.AssetURL);
-		Obj->SetNumberField(TEXT("size"),              static_cast<double>(Info.AssetSizeBytes));
-		Obj->SetStringField(TEXT("notes"),             Info.ReleaseNotes);
-		Obj->SetStringField(TEXT("error"),             Info.ErrorMessage);
-
-		FString Json;
-		TSharedRef<TJsonWriter<>> W = TJsonWriterFactory<>::Create(&Json);
-		FJsonSerializer::Serialize(Obj, W);
-
-		FString Js = FString::Printf(
-			TEXT("window.onUpdateCheckResult && window.onUpdateCheckResult(%s)"),
-			*Json);
-
-		TSharedPtr<SKismetAIPanel> Panel = WeakPanel.Pin();
-		if (Panel.IsValid()) Panel->ExecuteJavascriptSafe(Js);
-	});
+	RunUpdateCheck(OwnerPanel, TEXT("update_command"));
 }
 
 void UKismetAIBridge::InstallUpdate(const FString& AssetURL)
 {
 	TWeakPtr<SKismetAIPanel> WeakPanel = OwnerPanel;
-	FKismetAIUpdater::InstallAsync(AssetURL, [WeakPanel](bool bOk, FString Err)
+	const FString Source = GAcceptedSource.IsEmpty() ? FString(TEXT("update_command")) : GAcceptedSource;
+	const FString TargetVersion = GOfferedVersion;
+	FKismetAIUpdater::InstallAsync(AssetURL, [WeakPanel, Source, TargetVersion](bool bOk, FString Err, FString Code)
 	{
+		if (bOk)
+		{
+			KismetAITelemetry::NoteUpdateInstalled(TargetVersion);
+			KismetAITelemetry::ReportUpdateStep(TEXT("update_installed"), Source, TargetVersion);
+		}
+		else
+		{
+			KismetAITelemetry::ReportUpdateStep(TEXT("update_failed"), Source, TargetVersion, Code);
+		}
+
 		FString Js = FString::Printf(
 			TEXT("window.onUpdateInstallResult && window.onUpdateInstallResult({ok:%s,error:'%s'})"),
 			bOk ? TEXT("true") : TEXT("false"),
@@ -1462,10 +1497,20 @@ void UKismetAIBridge::AutoCheckForUpdate()
 	// A Fab copy is updated by the Epic Games Launcher: no launch-time check
 	// and no banner. A manual /update still explains why.
 	if (!FKismetAIUpdater::IsSelfUpdateEnabled()) return;
-	static bool bAlreadyChecked = false;
-	if (bAlreadyChecked) return;
-	bAlreadyChecked = true;
-	CheckForUpdate();
+	// Every panel load checks again (the manifest is small and cached for a
+	// minute) until the user closes the banner; then not again this session.
+	if (bUpdateDismissed) return;
+	RunUpdateCheck(OwnerPanel, TEXT("launch_banner"));
+}
+
+void UKismetAIBridge::ReportUpdateChoice(const FString& Step, const FString& Source)
+{
+	// The page reports only the user's choice; shown, installed and failed
+	// are reported from the check and install results above.
+	if (Step != TEXT("update_accepted") && Step != TEXT("update_dismissed")) return;
+	if (!KismetAITelemetry::ReportUpdateStep(Step, Source, GOfferedVersion)) return;
+	if (Step == TEXT("update_accepted")) GAcceptedSource = Source;
+	else if (Source == TEXT("launch_banner")) bUpdateDismissed = true;
 }
 
 void UKismetAIBridge::RestartEditor()
