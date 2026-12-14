@@ -235,6 +235,9 @@ struct FKismetAIAgentConfig
 	FString OpenAIApiKey;               // OpenAI API key (loaded from OPENAI_API_KEY or openai_key.enc)
 	FString MinimaxApiKey;              // MiniMax API key (loaded from MINIMAX_API_KEY or minimax_key.enc)
 	FString Model = TEXT("claude-opus-5-5");
+	// Where Model came from, for run telemetry: default, settings, alias,
+	// picker, plan, custom or env. A closed set (KismetAIDiagnostics allowlist).
+	FString ModelIdSource = TEXT("default");
 	// Provider profile id (Config/providers.json). Empty = the catalog's provider
 	// for Model, which is what every run used before profiles existed.
 	FString ProviderId;

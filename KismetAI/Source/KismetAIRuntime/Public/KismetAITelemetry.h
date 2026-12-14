@@ -26,6 +26,8 @@ namespace KismetAITelemetry
 		FString ClientRunId;
 		FDateTime StartedAt;
 		FString Model;
+		FString ModelIdSource;   // FKismetAIAgentConfig::ModelIdSource
+		FString PluginVersion;   // the version that ran, not the machine's latest
 		FString SessionId;
 		FString InitialPrompt;
 		FString ProjectName;

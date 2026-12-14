@@ -96,6 +96,12 @@ namespace KismetAIDiagnosticsInternal
 		if (Key == TEXT("failure_stage")) return &KismetAIApiFailure::Stages();
 		if (Key == TEXT("failure_reason")) return &KismetAIApiFailure::Reasons();
 		if (Key == TEXT("api_type")) return &KismetAIApiFailure::ApiTypes();
+		if (Key == TEXT("model_id_source"))
+		{
+			// FKismetAIAgentConfig::ModelIdSource
+			static const TSet<FString> Sources = {TEXT("default"), TEXT("settings"), TEXT("alias"), TEXT("picker"), TEXT("plan"), TEXT("custom"), TEXT("env")};
+			return &Sources;
+		}
 		return nullptr;
 	}
 
@@ -131,7 +137,7 @@ namespace KismetAIDiagnosticsInternal
 			TEXT("opencode-go"), TEXT("opencode-go-anthropic"), TEXT("kimi-coding"), TEXT("zai-coding"), TEXT("zai-coding-cn"), TEXT("qwen-token-plan"), TEXT("qwen-token-plan-cn"), TEXT("qwen-token-plan-individual"), TEXT("qwen-token-plan-individual-cn"), TEXT("xiaomi-token-plan-ams"), TEXT("xiaomi-token-plan-sgp"), TEXT("xiaomi-token-plan-cn"), TEXT("openai-codex"), TEXT("github-copilot"), TEXT("xai"), TEXT("meta"),
 			// Refused session resumes and their journal guard (run stop reasons).
 			TEXT("unsupported_session_version"), TEXT("session_journal_missing"), TEXT("session_journal_unreadable"), TEXT("session_journal_already_exists"),
-			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key")};
+			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key"), TEXT("unknown_model")};
 		return Set;
 	}
 
