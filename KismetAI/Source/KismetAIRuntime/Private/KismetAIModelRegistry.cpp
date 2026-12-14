@@ -95,7 +95,8 @@ bool FKismetAIModelRegistry::FetchList(const FKismetAIAgentConfig& Config, const
 	FKismetAIHttpRequest Request;
 	Request.Url = Url;
 	Request.Headers = KismetAIProviders::BuildModelsHeaders(Config, Profile);
-	Request.TimeoutSeconds = Profile.bLocal ? 4 : 10;
+	// OpenRouter's list is close to 1 MB; 10 s cut it off on ordinary connections.
+	Request.TimeoutSeconds = Profile.bLocal ? 4 : 30;
 	const FKismetAIHttpResponse Response = Fetcher->Send(Request);
 	if (!Response.Answered())
 	{

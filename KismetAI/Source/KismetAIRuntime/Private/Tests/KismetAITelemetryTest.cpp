@@ -377,7 +377,7 @@ bool FTelemetry_Activation_Projection::RunTest(const FString& Parameters)
 	}
 
 	for (const TCHAR* Code : { TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"),
-		TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key") })
+		TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key"), TEXT("unknown_model") })
 	{
 		const TSharedPtr<FJsonObject> Projected = ProjectEvent(TEXT("run_blocked"), TEXT("failure_code"), Code);
 		TestEqual(FString::Printf(TEXT("run_blocked keeps its type for %s"), Code),
@@ -394,6 +394,40 @@ bool FTelemetry_Activation_Projection::RunTest(const FString& Parameters)
 		PayloadString(ProjectEvent(TEXT("run_blocked"), TEXT("failure_code"), TEXT("No Anthropic API key configured")), TEXT("failure_code")).IsEmpty());
 	TestFalse(TEXT("unknown event type is dropped"),
 		ProjectEvent(TEXT("panel_closed_xyz"), FString(), FString())->HasField(TEXT("type")));
+
+	// run_blocked says where the run was asked for: the panel or the HTTP run routes.
+	for (const TCHAR* EntryPoint : { TEXT("panel"), TEXT("http") })
+	{
+		TestEqual(FString::Printf(TEXT("entry_point %s survives"), EntryPoint),
+			PayloadString(ProjectEvent(TEXT("run_blocked"), TEXT("entry_point"), EntryPoint), TEXT("entry_point")), FString(EntryPoint));
+	}
+	TestTrue(TEXT("unknown entry_point is dropped"),
+		PayloadString(ProjectEvent(TEXT("run_blocked"), TEXT("entry_point"), TEXT("127.0.0.1:8323")), TEXT("entry_point")).IsEmpty());
+	return true;
+}
+
+// log_warning/log_error keep the plugin log category that produced them, so the
+// noisy sources can be told apart server-side. Never the message, never another
+// plugin's or the engine's category.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTelemetry_LogCategory_Projection, "KismetAI.Telemetry.LogCategory.Projection", KismetAITelemetryTestFlags)
+
+bool FTelemetry_LogCategory_Projection::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIActivationTest;
+	for (const TCHAR* Category : { TEXT("LogKismetAI"), TEXT("LogKismetAIHttpTransport"), TEXT("LogKismetAIAgent") })
+	{
+		const TSharedPtr<FJsonObject> Projected = ProjectEvent(TEXT("log_error"), TEXT("category"), Category);
+		TestEqual(FString::Printf(TEXT("log_error keeps its type for %s"), Category),
+			Projected->GetStringField(TEXT("type")), FString(TEXT("log_error")));
+		TestEqual(FString::Printf(TEXT("category %s survives"), Category), PayloadString(Projected, TEXT("category")), FString(Category));
+	}
+	for (const TCHAR* Category : { TEXT("LogTemp"), TEXT("LogBlueprint"), TEXT("LogKismetAI Users/someone"), TEXT("LogKismetAI/../x") })
+	{
+		TestTrue(FString::Printf(TEXT("category '%s' is dropped"), Category),
+			PayloadString(ProjectEvent(TEXT("log_error"), TEXT("category"), Category), TEXT("category")).IsEmpty());
+	}
+	TestTrue(TEXT("the log message is still dropped"),
+		PayloadString(ProjectEvent(TEXT("log_error"), TEXT("message"), TEXT("HttpListener unable to bind")), TEXT("message")).IsEmpty());
 	return true;
 }
 

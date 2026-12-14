@@ -9832,6 +9832,11 @@ function listProviders() {
 
 function switchProvider(id, model, baseUrl) {
 	if (!id) { listProviders(); return; }
+	if (model && model.indexOf('://') !== -1) {
+		addStatusMessage('"' + model + '" is a server address, not a model name. Use /provider ' + id
+			+ ' <model> <base-url>, with the address last, or type only the model name in Other model.');
+		return;
+	}
 	waitForBridge().then(function() {
 		if (!window.ue.kismetai.setprovider) { addStatusMessage('Provider switching not available in this build.'); return; }
 		var fallbackModel = model || currentModelId();

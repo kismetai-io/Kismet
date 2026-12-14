@@ -90,12 +90,18 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FClassifier_ExitNonzeroNoResponseRetryable, "Ki
 bool FClassifier_ExitNonzeroNoResponseRetryable::RunTest(const FString& Parameters)
 {
 	EModelCallResult Result = FKismetAIAgent::ClassifyCallOutcome(
-		/*ExitCode=*/35, /*ResponseCode=*/0,
+		/*ExitCode=*/28, /*ResponseCode=*/0,
 		/*ErrorType=*/TEXT("connection_error"),
 		/*ErrorMessage=*/TEXT("Could not connect to Anthropic API"),
 		/*bAborted=*/false);
 	TestTrue(TEXT("ExitCode != 0 and ResponseCode == 0 classifies as RetryableError"),
 		Result == EModelCallResult::RetryableError);
+
+	// A TLS handshake or certificate failure (35, 60, ...) repeats until the
+	// network changes: one quick retry, like DNS and TCP-connect failures.
+	TestTrue(TEXT("TLS failure is NetworkUnreachable"),
+		FKismetAIAgent::ClassifyCallOutcome(35, 0, TEXT("connection_error"), TEXT("tls"), false)
+			== EModelCallResult::NetworkUnreachable);
 	return true;
 }
 

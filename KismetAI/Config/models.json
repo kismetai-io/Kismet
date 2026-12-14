@@ -1,6 +1,6 @@
 {
 	"schema_version": 1,
-	"_comment": "Model catalog. One entry per model: wire id, picker row, context, prices ($ per million tokens) and request-shape capabilities. Lookup order: exact id / ids / aliases, then the longest 'match' pattern ('^' = prefix, otherwise substring). Entries with 'pattern_only' describe a family and are never listed or resolved as a model. Missing fields in known entries inherit 'defaults'. Unknown lookup capabilities are separately conservative in the runtime; default context and price figures are not verified unknown-model capacities or rates. Prices checked 2026-11-06 against platform.claude.com/docs/en/about-claude/pricing and developers.openai.com/api/docs/pricing; Fable 5.2, Kimi and OpenRouter-only rows checked 2026-11-25. 'openrouter_id' derives an OpenRouter picker row from the entry (same prices and limits, OpenAI Chat request shape); 'openrouter_name' and 'openrouter_pricing' override its name and price. The live Models API refresh (KismetAIModelRegistry) replaces limits and OpenRouter prices at runtime.",
+	"_comment": "Model catalog. One entry per model: wire id, picker row, context, prices ($ per million tokens) and request-shape capabilities. Lookup order: exact id / ids / aliases, then the longest 'match' pattern ('^' = prefix, otherwise substring). Entries with 'pattern_only' describe a family and are never listed or resolved as a model. 'retired' (the date the provider's model list stopped naming the id) keeps an entry's capabilities for lookups but the id no longer resolves, so a run with it is refused instead of failing at the provider; scripts/check_models.py finds such ids. Missing fields in known entries inherit 'defaults'. Unknown lookup capabilities are separately conservative in the runtime; default context and price figures are not verified unknown-model capacities or rates. Prices checked 2026-11-06 against platform.claude.com/docs/en/about-claude/pricing and developers.openai.com/api/docs/pricing; Fable 5.2, Kimi and OpenRouter-only rows checked 2026-11-25. 'openrouter_id' derives an OpenRouter picker row from the entry (same prices and limits, OpenAI Chat request shape); 'openrouter_name' and 'openrouter_pricing' override its name and price. The live Models API refresh (KismetAIModelRegistry) replaces limits and OpenRouter prices at runtime.",
 	"defaults": {
 		"context_window": 200000,
 		"pricing": { "input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75 },
@@ -214,7 +214,7 @@
 			"tier": "standard",
 			"picker": true,
 			"context_window": 1048576,
-			"max_output_tokens": 65536,
+			"max_output_tokens": 32768,
 			"_comment": "Standard rates checked 2026-12-01. Google direct uses implicit caching only (aistudio.google.com/docs/pricing#gemini-4-argon). The OpenRouter fallback follows the Standard endpoint (openrouter.ai/api/v1/models/google/gemini-4-argon/endpoints).",
 			"pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.0 },
 			"openrouter_pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.375 },
@@ -540,6 +540,7 @@
 		},
 		{
 			"id": "claude-sonnet-4-5-20250929",
+			"retired": "2026-12-13",
 			"ids": ["claude-sonnet-4-5"],
 			"match": ["sonnet-4-5"],
 			"display_name": "Sonnet 4.5",
@@ -558,6 +559,7 @@
 		},
 		{
 			"id": "claude-opus-4-1-20250805",
+			"retired": "2026-12-13",
 			"ids": ["claude-opus-4-1"],
 			"match": ["opus-4-1"],
 			"display_name": "Opus 4.1",
@@ -567,6 +569,7 @@
 		},
 		{
 			"id": "claude-opus-4-20250514",
+			"retired": "2026-12-13",
 			"ids": ["claude-opus-4-0"],
 			"match": ["opus-4"],
 			"display_name": "Opus 4",
@@ -576,6 +579,7 @@
 		},
 		{
 			"id": "claude-sonnet-4-20250514",
+			"retired": "2026-12-13",
 			"ids": ["claude-sonnet-4-0"],
 			"match": ["sonnet-4"],
 			"display_name": "Sonnet 4",
@@ -585,6 +589,7 @@
 		},
 		{
 			"id": "claude-3-5-sonnet-20241022",
+			"retired": "2026-12-13",
 			"match": ["3-5-sonnet"],
 			"display_name": "Sonnet 3.5",
 			"provider": "anthropic",
@@ -593,6 +598,7 @@
 		},
 		{
 			"id": "claude-3-5-haiku-20241022",
+			"retired": "2026-12-13",
 			"match": ["3-5-haiku"],
 			"display_name": "Haiku 3.5",
 			"provider": "anthropic",
@@ -601,6 +607,7 @@
 		},
 		{
 			"id": "claude-3-opus-20240229",
+			"retired": "2026-12-13",
 			"match": ["3-opus"],
 			"display_name": "Opus 3",
 			"provider": "anthropic",
@@ -609,6 +616,7 @@
 		},
 		{
 			"id": "claude-3-haiku-20240307",
+			"retired": "2026-12-13",
 			"display_name": "claude-3-haiku-20240307",
 			"provider": "anthropic",
 			"pricing": { "input": 1.0, "output": 5.0, "cache_read": 0.1, "cache_write": 1.25 },
@@ -658,6 +666,7 @@
 		},
 		{
 			"id": "gpt-5",
+			"retired": "2026-12-13",
 			"aliases": ["gpt5"],
 			"display_name": "GPT-5",
 			"provider": "openai",
@@ -667,6 +676,7 @@
 		},
 		{
 			"id": "gpt-5-mini",
+			"retired": "2026-12-13",
 			"aliases": ["gpt5-mini"],
 			"match": ["^gpt-5-mini"],
 			"display_name": "GPT-5 Mini",
@@ -677,6 +687,7 @@
 		},
 		{
 			"id": "gpt-5-nano",
+			"retired": "2026-12-13",
 			"aliases": ["gpt5-nano"],
 			"match": ["^gpt-5-nano"],
 			"display_name": "GPT-5 Nano",
@@ -687,6 +698,7 @@
 		},
 		{
 			"id": "o3",
+			"retired": "2026-12-13",
 			"match": ["^o3-"],
 			"display_name": "o3",
 			"provider": "openai",
@@ -696,6 +708,7 @@
 		},
 		{
 			"id": "o4-mini",
+			"retired": "2026-12-13",
 			"match": ["^o4-mini-"],
 			"display_name": "o4-mini",
 			"provider": "openai",

@@ -545,6 +545,14 @@ FKismetAIHttpResponse FKismetAICurlHttpFetcher::Send(const FKismetAIHttpRequest&
 	FString StdErr;
 	FPlatformProcess::ExecProcess(CurlExe, *Args, &ReturnCode, &StdOut, &StdErr);
 	Response.Status = FCString::Atoi(*StdOut.TrimStartAndEnd());
+	// curl still prints the status of a transfer it cut short (exit 28 at
+	// --max-time), and the file holds a partial body. A cut-off model list
+	// would be cached and fail to parse for the cache's lifetime, so a failed
+	// transfer counts as no answer.
+	if (ReturnCode != 0)
+	{
+		Response.Status = 0;
+	}
 	if (Response.Status > 0)
 	{
 		FFileHelper::LoadFileToString(Response.Body, *(Dir / TEXT("response.sse")));

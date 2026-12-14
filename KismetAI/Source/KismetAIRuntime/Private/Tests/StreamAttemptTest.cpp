@@ -328,6 +328,8 @@ bool FStreamAttempt_IncompleteToolCallNeverExecutes::RunTest(const FString& Para
 	FKismetAIAgent Agent(Tools, Model, MakeAttemptConfig(/*MaxRetries=*/0));
 	FAttemptSessionCleanup Cleanup;
 	AddExpectedError(TEXT("LLM API returned status 200 .curl exit 56"), EAutomationExpectedErrorFlags::Contains, 1);
+	// A cut after HTTP 200 is retryable; with no retry budget the loop reports it spent.
+	AddExpectedError(TEXT("API call failed after 0 retries"), EAutomationExpectedErrorFlags::Contains, 1);
 	Agent.RunTask(TEXT("edit it"), Rec.MakeCallback());
 	Cleanup.SessionId = Agent.GetSessionId();
 
