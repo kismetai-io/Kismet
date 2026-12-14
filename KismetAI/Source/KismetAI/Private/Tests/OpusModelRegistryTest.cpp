@@ -413,7 +413,7 @@ bool FRegistry_AvailableModels_Row3::RunTest(const FString& Parameters)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegistry_AvailableModels_Row4,
-	"KismetAI.OpusModelRegistry.AvailableModels.Row4IsGpt6AstraPremium",
+	"KismetAI.OpusModelRegistry.AvailableModels.Row4IsGpt63AstraPremium",
 	RegistryTestFlags)
 bool FRegistry_AvailableModels_Row4::RunTest(const FString& Parameters)
 {
@@ -421,14 +421,14 @@ bool FRegistry_AvailableModels_Row4::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("at least 5 rows available"), Models.Num() > 4)) return false;
 
 	TestEqual(TEXT("Row[4].Alias"),   Models[4].Alias,   FString(TEXT("astra")));
-	TestEqual(TEXT("Row[4].ModelId"), Models[4].ModelId, FString(TEXT("gpt-6-astra")));
+	TestEqual(TEXT("Row[4].ModelId"), Models[4].ModelId, FString(TEXT("gpt-6.3-astra")));
 	TestEqual(TEXT("Row[4].Tier"),    Models[4].Tier,    FString(TEXT("premium")));
 	TestEqual(TEXT("Row[4].RecommendedEffort"), Models[4].RecommendedEffort, FString(TEXT("high")));
 	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRegistry_AvailableModels_Row5,
-	"KismetAI.OpusModelRegistry.AvailableModels.Row5IsGpt61SolStandard",
+	"KismetAI.OpusModelRegistry.AvailableModels.Row5IsGpt62SolStandard",
 	RegistryTestFlags)
 bool FRegistry_AvailableModels_Row5::RunTest(const FString& Parameters)
 {
@@ -436,7 +436,7 @@ bool FRegistry_AvailableModels_Row5::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("at least 6 rows available"), Models.Num() > 5)) return false;
 
 	TestEqual(TEXT("Row[5].Alias"),   Models[5].Alias,   FString(TEXT("sol")));
-	TestEqual(TEXT("Row[5].ModelId"), Models[5].ModelId, FString(TEXT("gpt-6.1-sol")));
+	TestEqual(TEXT("Row[5].ModelId"), Models[5].ModelId, FString(TEXT("gpt-6.2-sol")));
 	TestEqual(TEXT("Row[5].Tier"),    Models[5].Tier,    FString(TEXT("standard")));
 	return true;
 }

@@ -16,7 +16,7 @@ using namespace KismetAITestFakes;
 
 namespace KismetAICompletionEvidenceRunTest
 {
-	constexpr auto Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+	constexpr auto CompletionEvidenceTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 	FKismetAIAgentConfig Config()
 	{
 		FKismetAIAgentConfig C;
@@ -87,7 +87,7 @@ namespace KismetAICompletionEvidenceRunTest
 }
 using namespace KismetAICompletionEvidenceRunTest;
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_SaveFailure, "KismetAI.CompletionEvidenceRun.SaveFailureOverridesDone", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_SaveFailure, "KismetAI.CompletionEvidenceRun.SaveFailureOverridesDone", CompletionEvidenceTestFlags)
 bool FCompletionRun_SaveFailure::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Failed));
@@ -96,13 +96,14 @@ bool FCompletionRun_SaveFailure::RunTest(const FString& Parameters)
 	ON_SCOPE_EXIT { FKismetAISessionStorage::DeleteSession(Agent.GetSessionId()); };
 	const auto T = Terminal(R);
 	TestEqual(TEXT("save failure remains partial despite prose"), Text(Object(T, TEXT("completion_summary")), TEXT("status")), FString(TEXT("partial")));
+	TestEqual(TEXT("save failure verification"), Text(Object(T, TEXT("completion_summary")), TEXT("verification")), FString(TEXT("failed")));
 	TestTrue(TEXT("unsaved asset is identified"), Json(T).Contains(TEXT("/Game/A")) && Json(T).Contains(TEXT("disk full")));
 	TestEqual(TEXT("one committed mutation"), MutationCount(T), 1);
 	CaptureSample(Agent, R, TEXT("save-failure"));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_MultiAsset, "KismetAI.CompletionEvidenceRun.UnrelatedSuccessPreservesFailure", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_MultiAsset, "KismetAI.CompletionEvidenceRun.UnrelatedSuccessPreservesFailure", CompletionEvidenceTestFlags)
 bool FCompletionRun_MultiAsset::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools;
@@ -117,10 +118,11 @@ bool FCompletionRun_MultiAsset::RunTest(const FString& Parameters)
 	const auto Ledger = Object(T, TEXT("mutation_outcomes")); const TArray<TSharedPtr<FJsonValue>>* Failed = nullptr;
 	TestTrue(TEXT("A is still compile failed"), Ledger && Ledger->TryGetArrayField(TEXT("compile_failed_packages"), Failed) && Failed->ContainsByPredicate([](const auto& V) { return V->AsString() == TEXT("/Game/A"); }));
 	TestEqual(TEXT("both mutations counted"), MutationCount(T), 2);
+	TestEqual(TEXT("one broken asset fails the run"), Text(Object(T, TEXT("completion_summary")), TEXT("verification")), FString(TEXT("failed")));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_ReadOnly, "KismetAI.CompletionEvidenceRun.ReadOnlyNeedsNoCompile", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_ReadOnly, "KismetAI.CompletionEvidenceRun.ReadOnlyNeedsNoCompile", CompletionEvidenceTestFlags)
 bool FCompletionRun_ReadOnly::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; FScriptedModelClient Model({ MakeTextTurn(TEXT("A Blueprint is an asset.")) });
@@ -128,11 +130,12 @@ bool FCompletionRun_ReadOnly::RunTest(const FString& Parameters)
 	ON_SCOPE_EXIT { FKismetAISessionStorage::DeleteSession(Agent.GetSessionId()); };
 	TestEqual(TEXT("read-only completes"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("status")), FString(TEXT("complete")));
 	TestTrue(TEXT("no changes are claimed"), Json(Object(Terminal(R), TEXT("completion_summary"))).Contains(TEXT("No asset changes verified")));
+	TestEqual(TEXT("read-only verification"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("no_change")));
 	TestEqual(TEXT("no verification continuation"), Model.NumCalls(), 1); TestEqual(TEXT("no tools"), Tools.CallLog.Num(), 0);
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Cancel, "KismetAI.CompletionEvidenceRun.CancelPreservesUnverifiedEdit", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Cancel, "KismetAI.CompletionEvidenceRun.CancelPreservesUnverifiedEdit", CompletionEvidenceTestFlags)
 bool FCompletionRun_Cancel::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved, EKismetAICompileStatus::NotRun));
@@ -145,11 +148,12 @@ bool FCompletionRun_Cancel::RunTest(const FString& Parameters)
 	TestEqual(TEXT("committed edit remains"), MutationCount(Terminal(R)), 1);
 	TestTrue(TEXT("missing compile remains visible"), Json(Terminal(R)).Contains(TEXT("not_run")));
 	TestEqual(TEXT("cancel prevents verification request"), Model.NumCalls(), 1);
+	TestEqual(TEXT("cancelled uncompiled edit"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("unverified")));
 	CaptureSample(Agent, R, TEXT("cancelled"));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Bounded, "KismetAI.CompletionEvidenceRun.MissingCompileContinuationIsBounded", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Bounded, "KismetAI.CompletionEvidenceRun.MissingCompileContinuationIsBounded", CompletionEvidenceTestFlags)
 bool FCompletionRun_Bounded::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved, EKismetAICompileStatus::NotRun));
@@ -159,10 +163,11 @@ bool FCompletionRun_Bounded::RunTest(const FString& Parameters)
 	TestEqual(TEXT("one verification continuation only"), Model.NumCalls(), 3);
 	TestEqual(TEXT("missing verification ends honestly"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("status")), FString(TEXT("partial")));
 	TestEqual(TEXT("nudge does not replay mutation"), Tools.CountCalls(TEXT("edit_blueprint")), 1);
+	TestEqual(TEXT("edit never compiled"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("unverified")));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_JournalLoss, "KismetAI.CompletionEvidenceRun.JournalLossIsUncertain", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_JournalLoss, "KismetAI.CompletionEvidenceRun.JournalLossIsUncertain", CompletionEvidenceTestFlags)
 bool FCompletionRun_JournalLoss::RunTest(const FString& Parameters)
 {
 	AddExpectedError(TEXT("Session journal write failed"), EAutomationExpectedErrorFlags::Contains, 1);
@@ -174,11 +179,12 @@ bool FCompletionRun_JournalLoss::RunTest(const FString& Parameters)
 	TestEqual(TEXT("uncommitted mutation uncertain"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("status")), FString(TEXT("uncertain")));
 	TestEqual(TEXT("no committed mutation claimed"), MutationCount(Terminal(R)), 0);
 	TestEqual(TEXT("no second request"), Model.NumCalls(), 1);
+	TestEqual(TEXT("uncommitted outcome"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("unverified")));
 	CaptureSample(Agent, R, TEXT("unknown"));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Resume, "KismetAI.CompletionEvidenceRun.ResumeAttributesPriorFailure", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Resume, "KismetAI.CompletionEvidenceRun.ResumeAttributesPriorFailure", CompletionEvidenceTestFlags)
 bool FCompletionRun_Resume::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Failed));
@@ -190,22 +196,25 @@ bool FCompletionRun_Resume::RunTest(const FString& Parameters)
 	Resumed.RunTask(TEXT("Summarize the earlier change."), After.MakeCallback(), TEXT(""), Agent.GetSessionId());
 	const FString Summary = Json(Object(Terminal(After), TEXT("completion_summary")));
 	TestTrue(TEXT("earlier failure retained and labelled prior evidence"), Summary.Contains(TEXT("/Game/A")) && Summary.Contains(TEXT("\"prior_evidence\":true")));
+	TestEqual(TEXT("first run's save failure"), Text(Object(Terminal(Before), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("failed")));
+	TestEqual(TEXT("resumed read-only run is not charged with the earlier failure"), Text(Object(Terminal(After), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("no_change")));
 	TestEqual(TEXT("run identifiers stay distinct"), Text(Terminal(Before), TEXT("run_id")) == Text(Terminal(After), TEXT("run_id")), false);
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Success, "KismetAI.CompletionEvidenceRun.SuccessAndSamples", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Success, "KismetAI.CompletionEvidenceRun.SuccessAndSamples", CompletionEvidenceTestFlags)
 bool FCompletionRun_Success::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved));
 	FScriptedModelClient Model({ MakeToolTurn(TEXT("a"), TEXT("edit_blueprint"), Args()), MakeTextTurn(TEXT("Done.")) });
 	FKismetAIAgent Agent(Tools, Model, Config()); FEventRecorder R; Agent.RunTask(TEXT("Edit A"), R.MakeCallback());
 	TestEqual(TEXT("verified execution complete"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("status")), FString(TEXT("complete")));
+	TestEqual(TEXT("saved, compiled edit is verified"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("verified")));
 	CaptureSample(Agent, R, TEXT("success"));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_ResumeReadOnly, "KismetAI.CompletionEvidenceRun.ResumeReadOnlyDoesNotCompileEarlierEdit", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_ResumeReadOnly, "KismetAI.CompletionEvidenceRun.ResumeReadOnlyDoesNotCompileEarlierEdit", CompletionEvidenceTestFlags)
 bool FCompletionRun_ResumeReadOnly::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved, EKismetAICompileStatus::NotRun));
@@ -219,7 +228,7 @@ bool FCompletionRun_ResumeReadOnly::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_AllWritesLost, "KismetAI.CompletionEvidenceRun.LostTerminalPreservesUncertainty", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_AllWritesLost, "KismetAI.CompletionEvidenceRun.LostTerminalPreservesUncertainty", CompletionEvidenceTestFlags)
 bool FCompletionRun_AllWritesLost::RunTest(const FString& Parameters)
 {
 	AddExpectedError(TEXT("Session journal write failed"), EAutomationExpectedErrorFlags::Contains, 1);
@@ -233,7 +242,7 @@ bool FCompletionRun_AllWritesLost::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Budget, "KismetAI.CompletionEvidenceRun.VerificationBudgetEndsPartial", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Budget, "KismetAI.CompletionEvidenceRun.VerificationBudgetEndsPartial", CompletionEvidenceTestFlags)
 bool FCompletionRun_Budget::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetTypedResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved, EKismetAICompileStatus::NotRun));
@@ -242,10 +251,11 @@ bool FCompletionRun_Budget::RunTest(const FString& Parameters)
 	FKismetAIAgent Agent(Tools, Model, Limited); FEventRecorder R; Agent.RunTask(TEXT("Edit A"), R.MakeCallback());
 	TestEqual(TEXT("budget stops with explicit partial evidence"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("status")), FString(TEXT("partial")));
 	TestEqual(TEXT("verification cannot exceed configured turns"), Model.NumCalls(), 1);
+	TestEqual(TEXT("budget stop before compile"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("unverified")));
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Untyped, "KismetAI.CompletionEvidenceRun.UntypedMutationCannotClaimCompletion", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompletionRun_Untyped, "KismetAI.CompletionEvidenceRun.UntypedMutationCannotClaimCompletion", CompletionEvidenceTestFlags)
 bool FCompletionRun_Untyped::RunTest(const FString& Parameters)
 {
 	FScriptedToolInvoker Tools; Tools.SetResult(TEXT("edit_blueprint"), Evidence(TEXT("/Game/A"), EKismetAISaveStatus::Saved).ToModelString());
@@ -253,5 +263,6 @@ bool FCompletionRun_Untyped::RunTest(const FString& Parameters)
 	FKismetAIAgent Agent(Tools, Model, Config()); FEventRecorder R; Agent.RunTask(TEXT("Edit A"), R.MakeCallback());
 	TestEqual(TEXT("untyped success lacks verified mutation evidence"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("status")), FString(TEXT("uncertain")));
 	TestEqual(TEXT("model-visible payload cannot prove a change"), MutationCount(Terminal(R)), 0);
+	TestEqual(TEXT("untyped mutation"), Text(Object(Terminal(R), TEXT("completion_summary")), TEXT("verification")), FString(TEXT("unverified")));
 	return true;
 }

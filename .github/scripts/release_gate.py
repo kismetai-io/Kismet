@@ -5,6 +5,36 @@ import re
 
 ENGINES = ('5.6', '5.7', '5.8', '5.9')
 PLATFORMS = ('Win64', 'Mac')
+# Phrases from the draft's candidate checklist. The release body becomes the user-facing
+# notes in the catalogue, the release page and the in-editor update card.
+CANDIDATE_NOTE_PHRASES = (
+    'release candidate for `',
+    'record your findings before publishing',
+    'this candidate is frozen to its source commit',
+    'new packages require a version bump',
+    'replace this text with user-facing release notes',
+)
+
+
+def check_release_notes(notes):
+    text = (notes or '').strip()
+    if not text:
+        raise ValueError('Release notes are empty. Edit the release, write user-facing notes, '
+                         'then rerun this promotion.')
+    lowered = ' '.join(text.lower().split())
+    found = [p for p in CANDIDATE_NOTE_PHRASES if p in lowered]
+    if found or lowered.startswith('release candidate'):
+        raise ValueError('Release notes still contain the release-candidate checklist '
+                         f'({", ".join(repr(p) for p in found) or "release candidate"}). Users see these notes '
+                         'on kismetai.io, in the update manifest and in the editor update card. '
+                         'Edit the release, replace the body with user-facing notes, then rerun this promotion.')
+    return notes
+
+
+def published_notes(repo, release):
+    # Read the current body, not the event payload, so a rerun after editing the notes sees the edit.
+    current = github(f'repos/{repo}/releases/{release["id"]}')
+    return check_release_notes(current.get('body'))
 
 
 def validate_version(version):
@@ -108,7 +138,9 @@ def draft(root, version, commit):
             'Publishing promotes these exact packages to the download service and release catalogue. '
             'Evals and backend deployment are not part of this gate.\n\n'
             'This candidate is frozen to its source commit. Later merges do not replace it; '
-            'new packages require a version bump.')
+            'new packages require a version bump.\n\n'
+            'Replace this text with user-facing release notes before publishing. '
+            'Promotion refuses a release whose notes are still this checklist.')
     data = {'tag_name': f'v{version}', 'target_commitish': commit,
             'name': f'Kismet {version}', 'body': body, 'draft': True}
     if release:
@@ -164,6 +196,7 @@ def validate_published(root):
     commit = github(f'repos/{repo}/commits/{release["tag_name"]}')['sha']
     if commit != receipt['commit']:
         raise ValueError('Published tag does not identify the smoke-tested source commit')
+    published_notes(repo, release)
     return receipt
 
 
@@ -173,6 +206,8 @@ def publish(root):
     import psycopg
     from botocore.exceptions import ClientError
     receipt = validate_published(root)
+    release = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['release']
+    notes = published_notes(os.environ['GITHUB_REPOSITORY'], release)
     base_url = os.environ['RELEASES_BASE_URL'].rstrip('/')
     if not base_url.startswith('https://'):
         raise ValueError('Downloads require HTTPS')
@@ -201,7 +236,6 @@ def publish(root):
             raise ValueError(f'Uploaded object differs: {asset["name"]}')
         locations[asset['name']] = base_url + '/' + key
     assets = {a['name']: a for a in receipt['assets']}
-    notes = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['release'].get('body') or ''
     with psycopg.connect(os.environ['RELEASE_DATABASE_URL'], sslmode='require') as connection:
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext('kismet-release-publish'))")

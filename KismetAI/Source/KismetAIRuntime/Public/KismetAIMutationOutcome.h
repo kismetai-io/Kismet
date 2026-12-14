@@ -122,6 +122,29 @@ namespace KismetAISavePolicy
 	inline constexpr const TCHAR* NoAutosave = TEXT("no_autosave");
 }
 
+// Whether a run changed assets and left them compiling, from this run's
+// operation evidence. A closed vocabulary: run telemetry sends it, so it
+// carries no asset path or free text. Compile success is not behavioral
+// correctness; see docs/run-verification.md.
+namespace KismetAIRunVerification
+{
+	// Every changed asset that needs a compile compiled after its last change,
+	// no save failed, every operation has evidence and the run completed.
+	inline constexpr const TCHAR* Verified = TEXT("verified");
+	// Changes are verified, but the run did not complete or an operation the
+	// agent attempted was rejected and never applied.
+	inline constexpr const TCHAR* Partial = TEXT("partial");
+	// A change has no verification: its compile never ran after the last
+	// change, a call left no structured evidence, or a rollback was not verified.
+	inline constexpr const TCHAR* Unverified = TEXT("unverified");
+	// The run applied no change and left no evidence that it might have.
+	inline constexpr const TCHAR* NoChange = TEXT("no_change");
+	// A changed asset does not compile, or its save failed.
+	inline constexpr const TCHAR* Failed = TEXT("failed");
+
+	KISMETAIRUNTIME_API const TSet<FString>& Values();
+}
+
 struct KISMETAIRUNTIME_API FKismetAIMutationOutcome
 {
 	bool bAppliedInMemory = false;
@@ -201,9 +224,22 @@ public:
 	void RecordCommittedCall(const TSharedPtr<FJsonObject>& Entry);
 	void RecordUnknown(const FString& Description) { UnknownOperations.AddUnique(Description); }
 	void RetainPriorUnresolved();
+	// Marks where this run's evidence starts once a resumed session's earlier
+	// calls are loaded. Evidence recorded before it is earlier-run history:
+	// it stays in the completion summary but not in ClassifyVerification.
+	void MarkRunStart();
 	TArray<FString> GetUnverifiedPackages(bool bCurrentRunOnly = false) const;
 	bool HasUnresolvedEvidence() const;
 	TSharedPtr<FJsonObject> BuildCompletionSummary(const FString& TerminalOutcome) const;
+
+	// KismetAIRunVerification value for this run's changes. bRunCompleted is
+	// true only when the run ended on its own (not failed, cancelled, stopped
+	// by a limit or waiting for the user). Packages changed only in earlier
+	// runs do not count.
+	const TCHAR* ClassifyVerification(bool bRunCompleted) const;
+
+	// Packages this run changed in memory.
+	int32 GetChangedPackageCount() const;
 
 	TArray<FString> GetUnsavedPackages() const;
 	TArray<FString> GetCompileFailedPackages() const;
@@ -223,6 +259,7 @@ private:
 		FString LastTool;
 		bool bEverSavedWithPreexistingChanges = false;
 		bool bEverRestoreIncomplete = false;
+		bool bRestoreIncompleteThisRun = false;
 		int32 MutationCount = 0;
 		bool bCompileRequired = false;
 		bool bPriorEvidence = false;
@@ -232,4 +269,7 @@ private:
 	TArray<FString> UnknownOperations;
 	TMap<FString, FString> FailedOperations;
 	TMap<FString, FPackageState> Packages;
+	// Rejected mutating operations recorded since MarkRunStart and not superseded.
+	TSet<FString> RunFailedOperations;
+	int32 RunStartUnknownCount = 0;
 };

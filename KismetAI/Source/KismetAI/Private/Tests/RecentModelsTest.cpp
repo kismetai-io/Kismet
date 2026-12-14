@@ -62,7 +62,7 @@ bool FRecentModelsMostRecentFirst::RunTest(const FString&)
 	Ids = ParseIds(Bridge->GetRecentModels());
 	TestEqual(TEXT("capped"), Ids.Num(), FKismetAIAgentConfig::MaxRecentModels);
 	TestFalse(TEXT("oldest pick dropped"), Ids.Contains(TEXT("claude-sonnet-5-5")));
-	TestEqual(TEXT("newest at the top"), Ids.Num() > 0 ? Ids[0] : FString(), FString(TEXT("gpt-6-astra")));
+	TestEqual(TEXT("newest at the top"), Ids.Num() > 0 ? Ids[0] : FString(), FString(TEXT("gpt-6.3-astra")));
 
 	TestEqual(TEXT("unknown alias leaves the list alone"), Bridge->SetModel(TEXT("")), FString());
 	TestEqual(TEXT("still capped"), ParseIds(Bridge->GetRecentModels()).Num(), FKismetAIAgentConfig::MaxRecentModels);

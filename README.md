@@ -15,12 +15,12 @@ its work with the compiler.
   Claude Code, Codex, Cursor and other MCP clients can use the same tools.
 - Unreal Engine 5.6, 5.7, 5.8 and 5.9 on macOS (Apple Silicon) and Windows.
 
-Website: <https://kismetai.io> · Docs: <https://kismetai.io/docs> · Discord: <https://discord.gg/tMaJbWHSEs>
+Website: [kismetai.io](https://kismetai.io/?utm_source=github&utm_medium=readme&utm_campaign=readme) · Docs: [kismetai.io/docs](https://kismetai.io/docs?utm_source=github&utm_medium=readme&utm_campaign=readme) · Discord: <https://discord.gg/tMaJbWHSEs>
 
 ## Install
 
 Get a build for your engine version and platform from
-<https://kismetai.io/download> or from [Releases](../../releases), and follow
+[kismetai.io/download](https://kismetai.io/download?utm_source=github&utm_medium=readme&utm_campaign=readme) or from [Releases](../../releases), and follow
 [KismetAI/INSTALL.md](KismetAI/INSTALL.md).
 
 Each release comes as ready-to-run binaries, and as the same build with full
@@ -52,7 +52,7 @@ console, limited to a folder:
 KismetAI.Authority.Grant mcp edit,create /Game/Sandbox
 ```
 
-Full setup, other clients and limits: <https://kismetai.io/docs/mcp-server>.
+Full setup, other clients and limits: [kismetai.io/docs/mcp-server](https://kismetai.io/docs/mcp-server?utm_source=github&utm_medium=readme&utm_campaign=readme).
 
 ## Build from source
 

@@ -22,7 +22,8 @@ namespace KismetAITelemetryInternal
 	// Map an event.type string to the telemetry category that gates it.
 	// Mirrors categoryFor() in app/api/v1/telemetry/events/route.ts —
 	// keep in sync. The activation events panel_opened, provider_configured
-	// and run_blocked are usage telemetry: Runs, never Always.
+	// and run_blocked, and the update funnel (update_* and
+	// plugin_version_changed), are usage telemetry: Runs, never Always.
 	ECategory CategoryForEventType(const FString& Type);
 
 	// Profile ids that the config change from Before to After configured
@@ -41,6 +42,37 @@ namespace KismetAITelemetryInternal
 	// True the first time Key is claimed in this process. Backs the
 	// once-per-editor-session activation events.
 	bool ClaimOnce(const FString& Key);
+
+	// Update funnel vocabulary. ReportUpdateStep sends only these steps and
+	// sources; SafeProjection keeps the same values.
+	bool IsUpdateStep(const FString& Step);
+	bool IsUpdateSource(const FString& Source);
+
+	// What ObservePluginVersion saw at startup. bChanged is false the first
+	// time a project runs this code (no state yet) and when the version is the
+	// same as last time. Outcome is "upgraded" or "downgraded"; Source is
+	// "self_update" when the in-panel installer recorded that exact version
+	// as pending, otherwise "external" (download page, Fab, a copy by hand).
+	struct FPluginVersionChange
+	{
+		bool bChanged = false;
+		FString PreviousVersion;
+		FString Outcome;
+		FString Source;
+	};
+
+	// Read the version state at StatePath, compare it with CurrentVersion and
+	// store CurrentVersion. A pending self-update is cleared once the running
+	// version reaches or passes it, and kept while it has not (installed but
+	// the editor not restarted yet).
+	FPluginVersionChange ObservePluginVersion(const FString& StatePath, const FString& CurrentVersion);
+
+	// Record at StatePath that the in-panel installer applied TargetVersion.
+	void RecordPendingUpdate(const FString& StatePath, const FString& TargetVersion);
+
+	// <Project>/Saved/KismetAI/plugin-version.json. Per project, because each
+	// project can carry its own copy of the plugin.
+	FString PluginVersionStatePath();
 
 	// ─── Open-run ledger ──────────────────────────────────────────────────
 	// A run whose runs/start reached the backend stays 'running' there until

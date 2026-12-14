@@ -164,6 +164,11 @@ bool FProviderProfile_Routing::RunTest(const FString& Parameters)
 	TestEqual(TEXT("GLM -> zai"), KismetAIProviders::ProviderIdForModel(TEXT("glm-5.3")), FString(TEXT("zai")));
 	TestEqual(TEXT("GLM-5.4 -> zai"), KismetAIProviders::ProviderIdForModel(TEXT("glm-5.4")), FString(TEXT("zai")));
 	TestEqual(TEXT("DeepSeek -> deepseek"), KismetAIProviders::ProviderIdForModel(TEXT("deepseek-v4-pro")), FString(TEXT("deepseek")));
+	TestEqual(TEXT("GPT-6.3 Astra -> openai"), KismetAIProviders::ProviderIdForModel(TEXT("gpt-6.3-astra")), FString(TEXT("openai")));
+	TestEqual(TEXT("Gemini 4 Carbon -> google"), KismetAIProviders::ProviderIdForModel(TEXT("gemini-4-carbon")), FString(TEXT("google")));
+	TestEqual(TEXT("Mythos 5.2 -> anthropic"), KismetAIProviders::ProviderIdForModel(TEXT("claude-mythos-5-2")), FString(TEXT("anthropic")));
+	TestEqual(TEXT("MiniMax M4 -> minimax"), KismetAIProviders::ProviderIdForModel(TEXT("MiniMax-M4")), FString(TEXT("minimax")));
+	TestEqual(TEXT("Qwen 4 Max -> openrouter"), KismetAIProviders::ProviderIdForModel(TEXT("qwen/qwen4-max")), FString(TEXT("openrouter")));
 
 	// Saved ids that predate the catalog still go where they always went.
 	TestEqual(TEXT("unknown gpt- id -> openai"), KismetAIProviders::ProviderIdForModel(TEXT("gpt-9-preview")), FString(TEXT("openai")));

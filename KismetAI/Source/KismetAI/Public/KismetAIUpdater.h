@@ -21,6 +21,7 @@ struct FKismetAIUpdateInfo
 	bool    bHasUpdate     = false;
 	bool    bHasMatchingAsset = false; // false when latest > current but no asset for engine+platform
 	FString ErrorMessage;              // empty on success
+	FString FailureCode;               // closed update_failed code; empty on success
 };
 
 /**
@@ -41,9 +42,14 @@ public:
 	static void CheckAsync(TFunction<void(FKismetAIUpdateInfo)> OnDone);
 
 	/** Download the zip from AssetURL, extract it, and apply over the live plugin
-	 *  install. OnDone(true, "") on success; OnDone(false, error) on failure.
-	 *  Game thread. Re-entry is rejected (returns immediate failure). */
-	static void InstallAsync(const FString& AssetURL, TFunction<void(bool, FString)> OnDone);
+	 *  install. OnDone(true, "", "") on success; OnDone(false, error, code) on
+	 *  failure, where code is one of FailureCodes(). Game thread. Re-entry is
+	 *  rejected (returns immediate failure). */
+	static void InstallAsync(const FString& AssetURL, TFunction<void(bool, FString, FString)> OnDone);
+
+	/** Every FailureCode CheckAsync and InstallAsync report. The update_failed
+	 *  telemetry event carries only these. */
+	static const TArray<FString>& FailureCodes();
 
 	/** False in a Fab build (KISMETAI_SELF_UPDATE=0): the Epic Games Launcher
 	 *  owns updates there, so CheckAsync and InstallAsync refuse without any

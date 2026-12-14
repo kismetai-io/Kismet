@@ -65,6 +65,11 @@ namespace KismetAITelemetry
 		// KismetAIApiFailure reason of the model call that ended a failed run.
 		// Empty when no model call failed. Sent as stop_reason in its place.
 		FString FailureReason;
+		// KismetAIRunVerification value: verified, partial, unverified,
+		// no_change or failed. Empty leaves the field out.
+		FString Verification;
+		// Assets this run changed in memory.
+		int32 ChangedAssetCount = 0;
 	};
 
 	// Module entry / exit ---------------------------------------------------
@@ -123,7 +128,9 @@ namespace KismetAITelemetry
 	// Generic event. Type goes to events.type, Payload to events.payload jsonb.
 	// Type values used today: plugin_loaded, plugin_unloaded, tool_call,
 	// api_error, log_warning, log_error, t3d_inject_error, compile_error,
-	// editor_map_opened, panel_opened, provider_configured, run_blocked.
+	// editor_map_opened, panel_opened, provider_configured, run_blocked,
+	// the update_* funnel and plugin_version_changed. Every event's payload
+	// carries plugin_version so adoption can be read per event.
 	KISMETAIRUNTIME_API void ReportEvent(const FString& Type, TSharedPtr<FJsonObject> Payload);
 
 	// Activation funnel ---------------------------------------------------
@@ -146,6 +153,26 @@ namespace KismetAITelemetry
 	// refused before any model request was sent. EntryPoint is "panel" (the
 	// Kismet panel) or "http" (/api/v1/agent/run and /api/v1/agent/runs).
 	KISMETAIRUNTIME_API void ReportRunBlocked(const FString& FailureCode, const TCHAR* EntryPoint = TEXT("panel"));
+
+	// Update funnel -------------------------------------------------------
+	// Usage telemetry in the Runs consent category, all closed vocabulary:
+	//   update_available_shown {source, latest_version}  a prompt offered a newer version
+	//   update_accepted        {source, latest_version}  the user chose to update
+	//   update_dismissed       {source, latest_version}  the user closed the prompt
+	//   update_installed       {source, latest_version}  the in-panel install applied
+	//   update_failed          {source, failure_code}    the check or install failed
+	// Source is launch_banner, update_command or editor_notification.
+	// FailureCode is one of FKismetAIUpdater::FailureCodes(). Returns false
+	// and sends nothing when Step or Source is outside the vocabulary.
+	KISMETAIRUNTIME_API bool ReportUpdateStep(const FString& Step, const FString& Source,
+		const FString& LatestVersion, const FString& FailureCode = FString());
+
+	// Called after the in-panel installer applied TargetVersion, so the next
+	// startup can tell a self-update from an update by other means.
+	KISMETAIRUNTIME_API void NoteUpdateInstalled(const FString& TargetVersion);
+
+	// plugin_version_changed {previous_version, outcome, source} is sent once
+	// by Initialize when this project last ran a different plugin version.
 
 	// Crash report (own table). Called by the startup scanner; can also be
 	// called by a runtime crash hook in future.

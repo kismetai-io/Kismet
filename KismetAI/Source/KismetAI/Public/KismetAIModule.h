@@ -498,6 +498,9 @@ private:
 	FTSTicker::FDelegateHandle HttpStartupRetryHandle;
 	// Renews subscription sign-in tokens before they expire (KismetAISignIn::RefreshDue).
 	FTSTicker::FDelegateHandle SignInRefreshHandle;
+	// One-shot launch check behind the editor's "update available" notification.
+	FTSTicker::FDelegateHandle UpdateNotificationHandle;
+	void ScheduleUpdateNotification();
 	FDelegateHandle ConnectionChangedHandle;   // SKismetAISettingsDialog::OnConnectionChanged
 	double HttpStartupRetryDeadline = 0.0;
 

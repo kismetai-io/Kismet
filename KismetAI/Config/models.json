@@ -1,6 +1,6 @@
 {
 	"schema_version": 1,
-	"_comment": "Model catalog. One entry per model: wire id, picker row, context, prices ($ per million tokens) and request-shape capabilities. Lookup order: exact id / ids / aliases, then the longest 'match' pattern ('^' = prefix, otherwise substring). Entries with 'pattern_only' describe a family and are never listed or resolved as a model. 'retired' (the date the provider's model list stopped naming the id) keeps an entry's capabilities for lookups but the id no longer resolves, so a run with it is refused instead of failing at the provider; scripts/check_models.py finds such ids. Missing fields in known entries inherit 'defaults'. Unknown lookup capabilities are separately conservative in the runtime; default context and price figures are not verified unknown-model capacities or rates. Prices checked 2026-11-06 against platform.claude.com/docs/en/about-claude/pricing and developers.openai.com/api/docs/pricing; Fable 5.2, Kimi and OpenRouter-only rows checked 2026-11-25. 'openrouter_id' derives an OpenRouter picker row from the entry (same prices and limits, OpenAI Chat request shape); 'openrouter_name' and 'openrouter_pricing' override its name and price. The live Models API refresh (KismetAIModelRegistry) replaces limits and OpenRouter prices at runtime.",
+	"_comment": "Model catalog. One entry per model: wire id, picker row, context, prices ($ per million tokens) and request-shape capabilities. Lookup order: exact id / ids / aliases, then the longest 'match' pattern ('^' = prefix, otherwise substring). Entries with 'pattern_only' describe a family and are never listed or resolved as a model. 'retired' (the date the provider's model list stopped naming the id) keeps an entry's capabilities for lookups but the id no longer resolves, so a run with it is refused instead of failing at the provider; scripts/check_models.py finds such ids. Missing fields in known entries inherit 'defaults'. Unknown lookup capabilities are separately conservative in the runtime; default context and price figures are not verified unknown-model capacities or rates. Prices checked 2026-11-06 against platform.claude.com/docs/en/about-claude/pricing and developers.openai.com/api/docs/pricing; Fable 5.2, Kimi and OpenRouter-only rows checked 2026-11-25. GPT-6.2/6.3, Gemini 4 Carbon/Neon/Hydrogen, Mythos 5.2, MiniMax M4 and Qwen 4 rows checked 2026-12-14. 'openrouter_id' derives an OpenRouter picker row from the entry (same prices and limits, OpenAI Chat request shape); 'openrouter_name' and 'openrouter_pricing' override its name and price. The live Models API refresh (KismetAIModelRegistry) replaces limits and OpenRouter prices at runtime.",
 	"defaults": {
 		"context_window": 200000,
 		"pricing": { "input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75 },
@@ -128,14 +128,73 @@
 			}
 		},
 		{
-			"id": "gpt-6-astra",
+			"id": "gpt-6.3-astra",
 			"alias": "astra",
+			"aliases": ["gpt6.3-astra"],
+			"display_name": "GPT-6.3 Astra",
+			"provider": "openai",
+			"openrouter_id": "openai/gpt-6.3-astra",
+			"tier": "premium",
+			"picker": true,
+			"recommended_effort": "high",
+			"context_window": 1050000,
+			"max_output_tokens": 128000,
+			"_comment": "Released 2026-12-11. Prices: developers.openai.com/api/docs/pricing, checked 2026-12-14 (Standard $8 / $40, cached $0.40; Fast $16 / $80 / $0.80; above 272K input $16 / $60 / $0.80). Context and max output from OpenRouter's openai/gpt-6.3-astra (1,050,000 / 128,000); the model page was not readable. Takes images (OpenRouter input_modalities).",
+			"pricing": { "input": 8.0, "output": 40.0, "cache_read": 0.4, "cache_write": 0.0 },
+			"fast_pricing": { "input": 16.0, "output": 80.0, "cache_read": 0.8, "cache_write": 0.0 },
+			"long_context": { "threshold_tokens": 272000, "input": 16.0, "output": 60.0, "cache_read": 0.8, "cache_write": 0.0 },
+			"capabilities": {
+				"reasoning": true, "effort": ["low", "medium", "high", "xhigh", "max"],
+				"fast_mode": "openai_priority"
+			}
+		},
+		{
+			"id": "gpt-6.2-astra",
+			"aliases": ["gpt6.2-astra"],
+			"display_name": "GPT-6.2 Astra",
+			"provider": "openai",
+			"openrouter_id": "openai/gpt-6.2-astra",
+			"tier": "premium",
+			"recommended_effort": "high",
+			"context_window": 1050000,
+			"max_output_tokens": 128000,
+			"_comment": "Released 2026-11-17; superseded by GPT-6.3 Astra at the same price, so resolvable by id and not listed in the picker. Prices: developers.openai.com/api/docs/pricing and docs/models/gpt-6.2-astra, checked 2026-12-14.",
+			"pricing": { "input": 8.0, "output": 40.0, "cache_read": 0.4, "cache_write": 0.0 },
+			"fast_pricing": { "input": 16.0, "output": 80.0, "cache_read": 0.8, "cache_write": 0.0 },
+			"long_context": { "threshold_tokens": 272000, "input": 16.0, "output": 60.0, "cache_read": 0.8, "cache_write": 0.0 },
+			"capabilities": {
+				"reasoning": true, "effort": ["low", "medium", "high", "xhigh", "max"],
+				"fast_mode": "openai_priority"
+			}
+		},
+		{
+			"id": "gpt-6.2-sol",
+			"alias": "sol",
+			"aliases": ["gpt6.2-sol"],
+			"display_name": "GPT-6.2 Sol",
+			"provider": "openai",
+			"openrouter_id": "openai/gpt-6.2-sol",
+			"tier": "standard",
+			"picker": true,
+			"context_window": 1050000,
+			"max_output_tokens": 128000,
+			"_comment": "Released 2026-11-17. Prices: developers.openai.com/api/docs/pricing and docs/models/gpt-6.2-sol, checked 2026-12-14 (Standard $2 / $10, cached $0.10; Fast $4 / $20 / $0.20; above 272K input $4 / $15 / $0.20). Takes images.",
+			"pricing": { "input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 0.0 },
+			"fast_pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.0 },
+			"long_context": { "threshold_tokens": 272000, "input": 4.0, "output": 15.0, "cache_read": 0.2, "cache_write": 0.0 },
+			"capabilities": {
+				"reasoning": true, "effort": ["low", "medium", "high", "xhigh", "max"],
+				"fast_mode": "openai_priority"
+			}
+		},
+		{
+			"id": "gpt-6-astra",
 			"aliases": ["gpt6-astra"],
 			"display_name": "GPT-6 Astra",
 			"provider": "openai",
 			"openrouter_id": "openai/gpt-6-astra",
 			"tier": "premium",
-			"picker": true,
+			"_comment": "Superseded by GPT-6.3 Astra (cheaper); resolvable by id, not listed in the picker.",
 			"recommended_effort": "high",
 			"context_window": 1050000,
 			"max_output_tokens": 128000,
@@ -149,18 +208,34 @@
 		},
 		{
 			"id": "gpt-6.1-sol",
-			"alias": "sol",
-			"aliases": ["gpt6.1-sol", "gpt-6-sol"],
+			"aliases": ["gpt6.1-sol"],
 			"display_name": "GPT-6.1 Sol",
 			"provider": "openai",
 			"openrouter_id": "openai/gpt-6.1-sol",
 			"tier": "standard",
-			"picker": true,
+			"_comment": "Superseded by GPT-6.2 Sol at the same price; resolvable by id, not listed in the picker.",
 			"context_window": 1050000,
 			"max_output_tokens": 128000,
 			"pricing": { "input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 0.0 },
 			"fast_pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.0 },
 			"long_context": { "threshold_tokens": 272000, "input": 4.0, "output": 15.0, "cache_read": 0.2, "cache_write": 0.0 },
+			"capabilities": {
+				"reasoning": true, "effort": ["low", "medium", "high", "xhigh", "max"],
+				"fast_mode": "openai_priority"
+			}
+		},
+		{
+			"id": "gpt-6-sol",
+			"aliases": ["gpt6-sol"],
+			"display_name": "GPT-6 Sol",
+			"provider": "openai",
+			"tier": "standard",
+			"context_window": 1050000,
+			"max_output_tokens": 128000,
+			"_comment": "Its own API model, previously folded into GPT-6.1 Sol as an alias; the ChatGPT plan lists it separately. Prices: developers.openai.com/api/docs/pricing, checked 2026-12-14 ($2 / $10, cached $0.20; Fast $4 / $20 / $0.40; above 272K $4 / $15 / $0.40). Limits from OpenRouter's openai/gpt-6-sol. Resolvable by id, not listed in the picker.",
+			"pricing": { "input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 0.0 },
+			"fast_pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.4, "cache_write": 0.0 },
+			"long_context": { "threshold_tokens": 272000, "input": 4.0, "output": 15.0, "cache_read": 0.4, "cache_write": 0.0 },
 			"capabilities": {
 				"reasoning": true, "effort": ["low", "medium", "high", "xhigh", "max"],
 				"fast_mode": "openai_priority"
@@ -205,17 +280,58 @@
 			}
 		},
 		{
-			"id": "gemini-4-argon",
+			"id": "gemini-4-carbon",
 			"alias": "gemini",
-			"aliases": ["argon", "gemini-4"],
+			"aliases": ["carbon", "gemini-4"],
+			"display_name": "Gemini 4 Carbon",
+			"provider": "google",
+			"openrouter_id": "google/gemini-4-carbon",
+			"tier": "premium",
+			"picker": true,
+			"context_window": 1048576,
+			"max_output_tokens": 32768,
+			"_comment": "Released 2026-11-10; Google routes gemini-4-argon here from 2026-12-15 (aistudio.google.com/docs/deprecations). Prices: aistudio.google.com/docs/pricing and docs/models/gemini-4-carbon, checked 2026-12-14 (Standard $4 / $20, implicit cache read $0.20; no long-context tier). Thinking levels low/medium/high (no xhigh). Max output 32,768, as Argon: docs/thinking and OpenRouter's AI Studio endpoint give 32,768 for non-streaming calls (the model page's 65,536 needs long decode). Neon and Hydrogen list 65,536.",
+			"pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.0 },
+			"capabilities": { "reasoning": true, "effort": ["low", "medium", "high"] }
+		},
+		{
+			"id": "gemini-4-neon",
+			"alias": "neon",
+			"display_name": "Gemini 4 Neon",
+			"provider": "google",
+			"openrouter_id": "google/gemini-4-neon",
+			"tier": "standard",
+			"picker": true,
+			"context_window": 1048576,
+			"max_output_tokens": 65536,
+			"_comment": "Released 2026-11-18. Paid tier only. Prices: aistudio.google.com/docs/pricing and docs/models/gemini-4-neon, checked 2026-12-14 (Standard $3 / $15, cache read $0.15). Google documents xhigh thinking only as thinking_level on the Interactions API, not as reasoning_effort on the OpenAI-compatible endpoint, so effort stays low/medium/high.",
+			"pricing": { "input": 3.0, "output": 15.0, "cache_read": 0.15, "cache_write": 0.0 },
+			"capabilities": { "reasoning": true, "effort": ["low", "medium", "high"] }
+		},
+		{
+			"id": "gemini-4-hydrogen",
+			"alias": "hydrogen",
+			"display_name": "Gemini 4 Hydrogen",
+			"provider": "google",
+			"openrouter_id": "google/gemini-4-hydrogen",
+			"tier": "fast",
+			"picker": true,
+			"context_window": 1048576,
+			"max_output_tokens": 65536,
+			"_comment": "Released 2026-11-12. Prices: aistudio.google.com/docs/pricing and docs/models/gemini-4-hydrogen, checked 2026-12-14 (Standard $1.50 / $7.50, cache read $0.075). The only Gemini 4 model with a free tier (prompts used to improve Google products). Effort as Gemini 4 Neon.",
+			"pricing": { "input": 1.5, "output": 7.5, "cache_read": 0.075, "cache_write": 0.0 },
+			"capabilities": { "reasoning": true, "effort": ["low", "medium", "high"] }
+		},
+		{
+			"id": "gemini-4-argon",
+			"aliases": ["argon"],
 			"display_name": "Gemini 4 Argon",
 			"provider": "google",
 			"openrouter_id": "google/gemini-4-argon",
 			"tier": "standard",
-			"picker": true,
 			"context_window": 1048576,
 			"max_output_tokens": 32768,
-			"_comment": "Standard rates checked 2026-12-01. Google direct uses implicit caching only (aistudio.google.com/docs/pricing#gemini-4-argon). The OpenRouter fallback follows the Standard endpoint (openrouter.ai/api/v1/models/google/gemini-4-argon/endpoints).",
+			"_comment": "Deprecated: from 2026-12-15 Google routes gemini-4-argon to gemini-4-carbon at Carbon rates (same as Argon's), and it leaves AI Studio's selector (aistudio.google.com/docs/deprecations). Resolvable for saved settings, not listed in the picker. Max output from Google's model list (outputTokenLimit), checked 2026-12-13. Standard rates checked 2026-12-01. Google direct uses implicit caching only (aistudio.google.com/docs/pricing#gemini-4-argon). The OpenRouter fallback follows the Standard endpoint (openrouter.ai/api/v1/models/google/gemini-4-argon/endpoints).",
 			"pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.0 },
 			"openrouter_pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.375 },
 			"capabilities": { "reasoning": true, "effort": ["low", "medium", "high"] }
@@ -383,6 +499,26 @@
 			}
 		},
 		{
+			"id": "MiniMax-M4",
+			"alias": "minimax-m4",
+			"aliases": ["m4"],
+			"display_name": "MiniMax M4",
+			"provider": "minimax",
+			"openrouter_id": "minimax/minimax-m4",
+			"openrouter_name": "MiniMax M4",
+			"tier": "standard",
+			"picker": true,
+			"context_window": 1000000,
+			"max_output_tokens": 131072,
+			"_comment": "Released 2026-12-03. Prices: platform.minimax.io/docs/guides/pricing and OpenRouter's minimax/minimax-m4, checked 2026-12-14 ($0.80 / $3.10, cache read $0.05; no cache-write price, no long-context tier). Listed for the Anthropic endpoint (platform.minimax.io/docs/api-reference/text-anthropic-api): thinking always on (disabled is a 400 'requires adaptive thinking'), output_config.effort low..max (default max, none rejected), temperature fixed at 1, image input accepted. MiniMax publishes no max output; OpenRouter reports 524,288, 131,072 is the shared conservative figure. The bare minimax alias stays on M3 so saved settings do not move to a dearer model.",
+			"pricing": { "input": 0.8, "output": 3.1, "cache_read": 0.05, "cache_write": 0.0 },
+			"capabilities": {
+				"thinking": true, "adaptive_thinking": true, "budget_thinking": false, "thinking_always_on": true,
+				"summarized_thinking_display": false, "sampling_params": false, "legacy_thinking_beta": false,
+				"effort": ["low", "medium", "high", "xhigh", "max"]
+			}
+		},
+		{
 			"id": "MiniMax-M3",
 			"alias": "minimax",
 			"aliases": ["m3", "minimax-m3"],
@@ -439,9 +575,27 @@
 			}
 		},
 		{
-			"id": "qwen/qwen3.8-max-prime",
+			"id": "qwen/qwen4-max",
 			"alias": "qwen",
-			"aliases": ["qwen3.8-max-prime", "qwen-3.8-max-prime"],
+			"aliases": ["qwen4-max", "qwen-4-max"],
+			"display_name": "Qwen 4 Max",
+			"provider": "openrouter",
+			"tier": "premium",
+			"picker": true,
+			"context_window": 1000000,
+			"max_output_tokens": 131072,
+			"_comment": "OpenRouter only. Released 2026-11-16. Live OpenRouter list 2026-12-14: $1.425 / $4.275, cache read $0.07125, 1,000,000 context, 131,072 max completion; takes text, images and video; accepts reasoning_effort. Newer and cheaper than Qwen 3.8 Max Prime, so it takes the bare qwen alias.",
+			"pricing": { "input": 1.425, "output": 4.275, "cache_read": 0.07125, "cache_write": 0.0 },
+			"capabilities": {
+				"thinking": false, "budget_thinking": false, "summarized_thinking_display": false,
+				"sampling_params": false, "legacy_thinking_beta": false,
+				"reasoning": true, "effort": ["low", "medium", "high"]
+			}
+		},
+		{
+			"id": "qwen/qwen3.8-max-prime",
+			"alias": "qwen3.8-max-prime",
+			"aliases": ["qwen-3.8-max-prime"],
 			"display_name": "Qwen 3.8 Max Prime",
 			"provider": "openrouter",
 			"tier": "premium",
@@ -454,6 +608,42 @@
 				"thinking": false, "budget_thinking": false, "summarized_thinking_display": false,
 				"sampling_params": false, "legacy_thinking_beta": false,
 				"reasoning": true, "effort": ["low", "medium", "high"]
+			}
+		},
+		{
+			"id": "qwen/qwen4-35b-a3b",
+			"alias": "qwen4-35b",
+			"aliases": ["qwen4-35b-a3b"],
+			"display_name": "Qwen 4 35B A3B",
+			"provider": "openrouter",
+			"tier": "fast",
+			"picker": true,
+			"context_window": 1048576,
+			"max_output_tokens": 65536,
+			"_comment": "OpenRouter only. Open weights (Apache 2.0), released 2026-12-04, 35B total / 3B active. Live OpenRouter list 2026-12-14: $0.024 / $0.144, cache read $0.0012, 1,048,576 context, 65,536 max completion; takes text, images and video; accepts reasoning_effort.",
+			"pricing": { "input": 0.024, "output": 0.144, "cache_read": 0.0012, "cache_write": 0.0 },
+			"capabilities": {
+				"thinking": false, "budget_thinking": false, "summarized_thinking_display": false,
+				"sampling_params": false, "legacy_thinking_beta": false,
+				"reasoning": true, "effort": ["low", "medium", "high"]
+			}
+		},
+		{
+			"id": "claude-mythos-5-2",
+			"aliases": ["mythos-5-2", "mythos-5.2"],
+			"match": ["mythos-5-2"],
+			"display_name": "Mythos 5.2",
+			"provider": "anthropic",
+			"_comment": "Released 2026-11-09. Only for organizations verified through Anthropic's verification programs, so resolvable by direct selection and not listed in the picker; the bare mythos alias stays on Mythos 5. Same underlying model as Fable 5.2. platform.claude.com/docs/en/models/mythos-5-2/overview and about-claude/pricing, checked 2026-12-14: 1M context, 128K output, $8 / $40, cache read $0.20, 5-minute write $10. Adaptive thinking only (disabled and budget_tokens are 400s), effort low..max, non-default sampling params are 400s. Fast mode ($16 / $80) is not wired, as for Fable 5.2.",
+			"recommended_effort": "high",
+			"context_window": 1000000,
+			"max_output_tokens": 128000,
+			"pricing": { "input": 8.0, "output": 40.0, "cache_read": 0.2, "cache_write": 10.0 },
+			"capabilities": {
+				"adaptive_thinking": true, "budget_thinking": false, "thinking_always_on": true,
+				"sampling_params": false, "legacy_thinking_beta": false,
+				"effort": ["low", "medium", "high", "xhigh", "max"],
+				"thinking_block_binding": true
 			}
 		},
 		{

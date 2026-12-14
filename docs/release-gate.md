@@ -11,8 +11,12 @@ moved to a repository branch to obtain the required engine checks.
 
 Each draft has 16 archives (binary and source variants for every combination)
 and `release-receipt.json` with the source commit, byte sizes and SHA-256 hashes.
-Wait for the draft job to finish, smoke-test the frozen packages, and publish
-the draft as a stable release. Publishing runs the script from the exact release
+Wait for the draft job to finish, smoke-test the frozen packages, replace the
+draft's checklist body with user-facing release notes, and publish the draft as
+a stable release. Those notes are shown on the website, in the installer
+manifests and in the editor's update card. Promotion stops before any upload if
+the notes are empty or still contain the candidate checklist; edit the release
+notes and rerun the failed run, which reads the current notes. Publishing runs the script from the exact release
 commit and verifies that the receipt and tag identify that same commit. Publication verifies the tag and all hashes,
 uploads the exact archives to R2, verifies the uploaded objects, then inserts
 all eight Supabase release rows, including the published release notes, in one
