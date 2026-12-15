@@ -162,7 +162,7 @@ bool FLoopHealth_R1R2_BudgetNotes::RunTest(const FString& Parameters)
 	return true;
 }
 
-// R6 is one-shot, and gated on plan mode and on having mutated nothing.
+// R6 is one-shot, and gated on a read-only run and on having mutated nothing.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoopHealth_R6_NudgeIsOneShot, "KismetAI.LoopHealthTracker.R6_NudgeIsOneShot", LoopHealthFlags)
 bool FLoopHealth_R6_NudgeIsOneShot::RunTest(const FString& Parameters)
 {
@@ -175,7 +175,7 @@ bool FLoopHealth_R6_NudgeIsOneShot::RunTest(const FString& Parameters)
 	}
 	{
 		FKismetAILoopHealth H;
-		TestFalse(TEXT("silent in plan mode"), H.ShouldNudgePrematureEndTurn(Intent, /*bPlanMode=*/true));
+		TestFalse(TEXT("silent in a read-only run"), H.ShouldNudgePrematureEndTurn(Intent, /*bReadOnly=*/true));
 	}
 	{
 		// Once something has been mutated, a text-only turn is plausible.

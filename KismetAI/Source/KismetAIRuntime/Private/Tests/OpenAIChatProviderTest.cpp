@@ -723,7 +723,7 @@ bool FOpenAIChat_StreamMalformed::RunTest(const FString& Parameters)
 		FChatHarness H;
 		H.FeedAll(
 			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"ok\",\"function\":{\"name\":\"compile_blueprint\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n"
-			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"bad\",\"function\":{\"name\":\"enter_plan_mode\",\"arguments\":\"{\\\"unfinished\\\":\"}}]},\"finish_reason\":null}]}\n\n"
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"bad\",\"function\":{\"name\":\"discover_tools\",\"arguments\":\"{\\\"unfinished\\\":\"}}]},\"finish_reason\":null}]}\n\n"
 			"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n");
 		FString Message, Code;
 		TestTrue(TEXT("malformed arguments reject the whole turn"), H.State->HasStreamError(Message, Code));
@@ -738,7 +738,7 @@ bool FOpenAIChat_StreamMalformed::RunTest(const FString& Parameters)
 		// Empty arguments mean "no arguments" for a zero-parameter tool.
 		FChatHarness H;
 		H.FeedAll(
-			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"z\",\"function\":{\"name\":\"exit_plan_mode\",\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n");
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"z\",\"function\":{\"name\":\"discover_tools\",\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n");
 		FString Message, Code;
 		TestFalse(TEXT("empty arguments are valid"), H.State->HasStreamError(Message, Code));
 		const TArray<TSharedPtr<FJsonValue>> Content = H.Content();

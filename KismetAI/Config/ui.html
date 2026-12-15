@@ -106,7 +106,7 @@ body {
 .tool-chevron .ki, .activity-log-chevron .ki, .thinking-chevron .ki, .todos-chevron .ki { width: 12px; height: 12px; }
 .tool-icon .ki, .todo-icon .ki { width: 13px; height: 13px; }
 .tool-icon.success { color: var(--ue-dim); }
-.tab-close .ki, .plan-suggestion-dismiss .ki { width: 11px; height: 11px; }
+.tab-close .ki { width: 11px; height: 11px; }
 
 /* ── Scrollbar ── */
 ::-webkit-scrollbar { width: 8px; }
@@ -763,89 +763,6 @@ body.input-bottom #asset-dropdown {
 	max-width: 200px;
 }
 
-/* ── Plan Mode Suggestion ── */
-#plan-suggestion {
-	display: none;
-	position: absolute;
-	left: 50%;
-	bottom: 100%;
-	margin-bottom: 8px;
-	padding: 6px 8px;
-	background: var(--ue-background);
-	border: 1px solid var(--ue-border-dropdown);
-	border-radius: 999px;
-	z-index: 11;
-	cursor: pointer;
-	align-items: center;
-	justify-content: center;
-	gap: 8px;
-	transform: translateX(-50%);
-	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-	white-space: nowrap;
-}
-#plan-suggestion.visible { display: flex; }
-body.input-bottom #plan-suggestion {
-	bottom: 100%;
-	top: auto;
-	margin-bottom: 8px;
-	margin-top: 0;
-}
-#plan-suggestion:hover {
-	background: #3A2A18;
-	border-color: #6A431E;
-}
-#plan-suggestion:hover .plan-suggestion-title,
-#plan-suggestion:hover .plan-suggestion-key {
-	color: #E7A14B;
-}
-.plan-suggestion-title {
-	color: var(--ue-foreground-hover);
-	font-size: 13px;
-	font-weight: 500;
-}
-.plan-suggestion-shortcuts {
-	display: flex;
-	gap: 6px;
-	flex-shrink: 0;
-}
-.plan-suggestion-key {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	color: var(--ue-dim);
-	font-size: 11px;
-	white-space: nowrap;
-}
-.plan-suggestion-key kbd {
-	padding: 2px 5px;
-	background: var(--ue-input);
-	border: 1px solid var(--ue-border);
-	border-radius: 4px;
-	color: var(--ue-foreground-header);
-	font-family: inherit;
-	font-size: 10px;
-	line-height: 1;
-}
-.plan-suggestion-dismiss {
-	width: 18px;
-	height: 18px;
-	border: none;
-	background: transparent;
-	color: var(--ue-dim);
-	border-radius: 50%;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	cursor: pointer;
-	font-size: 16px;
-	line-height: 1;
-	padding: 0;
-}
-.plan-suggestion-dismiss:hover {
-	background: var(--ue-recessed);
-	color: var(--ue-foreground-hover);
-}
-
 /* ── @-mention inline highlight (backdrop behind the textarea) ── */
 #input-wrap { position: relative; }
 #input-highlight {
@@ -1383,24 +1300,6 @@ body:not(.chat-empty) #input-disclaimer { display: none; }
 	min-width: 0;
 	min-height: 30px;
 }
-/* Mode and model are two matching quiet buttons with carets. */
-#mode-pill {
-	background: transparent;
-	border: 1px solid transparent;
-	border-radius: 4px;
-	height: 26px;
-	box-sizing: border-box;
-	display: inline-flex;
-	align-items: center;
-	gap: 0;
-	padding: 0 8px;
-	color: var(--ue-pill-text);
-	font-size: 13px;
-	font-weight: 500;
-	cursor: pointer;
-	font-family: inherit;
-	white-space: nowrap;
-}
 #model-pill {
 	background: transparent;
 	border: none;
@@ -1422,37 +1321,6 @@ body:not(.chat-empty) #input-disclaimer { display: none; }
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-#mode-pill .mode-icon {
-	width: 22px;
-	height: 22px;
-	flex-shrink: 0;
-	color: #9A9A9A;
-}
-.mode-label {
-	margin-left: 1px;
-}
-#mode-pill .mode-caret {
-	width: 13px;
-	height: 13px;
-	color: #7F7F7F;
-	align-self: center;
-	display: block;
-	margin-left: 5px;
-}
-#mode-pill:hover { background: var(--ue-pill-bg-hover); color: var(--ue-pill-text-hover); }
-#mode-pill.mode-plan {
-	background: var(--ue-pill-plan-bg);
-	border-color: var(--ue-pill-plan-border);
-	color: var(--ue-pill-plan-text);
-}
-#mode-pill.mode-plan .mode-icon,
-#mode-pill.mode-plan .mode-caret {
-	color: var(--ue-pill-plan-text);
-}
-#mode-pill.mode-plan:hover {
-	background: var(--ue-pill-plan-bg-hover);
-	color: var(--ue-pill-plan-text-hover);
-}
 #model-pill:hover { background: var(--ue-pill-bg-hover); color: var(--ue-pill-text-hover); }
 #model-pill .ki { width: 12px; height: 12px; color: #7F7F7F; }
 .model-pill-label {
@@ -1464,52 +1332,6 @@ body:not(.chat-empty) #input-disclaimer { display: none; }
 	color: var(--ue-dim);
 	font-weight: 500;
 }
-/* ── Mode Popover ── */
-#mode-popover {
-	display: none;
-	position: fixed;
-	width: 204px;
-	background: var(--ue-panel);
-	border: 1px solid #2B2B2B;
-	border-radius: 6px;
-	padding: 5px;
-	z-index: 30;
-	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46);
-}
-#mode-popover.visible { display: block; }
-.mode-option {
-	width: 100%;
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	height: 29px;
-	padding: 0 10px;
-	border: none;
-	border-radius: 4px;
-	background: transparent;
-	color: #D8D8D8;
-	font: inherit;
-	font-size: 16px;
-	font-weight: 500;
-	text-align: left;
-	cursor: pointer;
-}
-.mode-option svg {
-	width: 18px;
-	height: 18px;
-	flex-shrink: 0;
-}
-.mode-option:hover,
-.mode-option.active { background: #292929; color: #F2F2F2; }
-.mode-option-check {
-	margin-left: auto;
-	color: #DCDCDC;
-	font-size: 13px;
-	font-weight: 400;
-	opacity: 0.95;
-}
-.mode-option:not(.active) .mode-option-check { visibility: hidden; }
-
 /* ── Model Popover ── */
 #model-popover {
 	display: none;
@@ -1686,20 +1508,6 @@ body:not(.chat-empty) #input-disclaimer { display: none; }
 }
 .send-btn:active { background: var(--ue-primary-pressed); transform: translateY(0); }
 .send-btn:disabled { background: var(--ue-secondary); color: var(--ue-dim); cursor: default; opacity: 0.85; transform: none; }
-body.mode-plan-active .send-btn {
-	background: #E7A14B;
-	color: #1F160A;
-}
-body.mode-plan-active .send-btn:hover {
-	background: #F0B464;
-}
-body.mode-plan-active .send-btn:active {
-	background: #D28D35;
-}
-body.mode-plan-active .send-btn:disabled {
-	background: var(--ue-secondary);
-	color: var(--ue-dim);
-}
 .send-btn svg {
 	width: 18px;
 	height: 18px;
@@ -2881,7 +2689,6 @@ body.chat-empty #key-hint.visible { display: block; }
 	.model-pill-label { display: none; }
 	.model-pill-short { display: inline; }
 	#skill-toolbar-label, .context-pct { display: none; }
-	#mode-pill { padding: 0 10px; }
 	#chat { padding: 8px 10px; }
 	#input-area { padding-left: 8px; padding-right: 8px; }
 }
@@ -3005,14 +2812,6 @@ body.chat-empty #key-hint.visible { display: block; }
 	<div id="stale-cache-banner" style="display:none"></div>
 	<div id="cmd-dropdown"></div>
 	<div id="asset-dropdown"></div>
-	<div id="plan-suggestion" role="button" aria-label="Use Plan first" title="Inspect assets and propose changes before editing">
-		<div class="plan-suggestion-title">Review before editing</div>
-		<div class="plan-suggestion-shortcuts">
-			<span class="plan-suggestion-key"><kbd>Shift</kbd><kbd>Tab</kbd></span>
-			<span class="plan-suggestion-key">Use Plan first</span>
-		</div>
-		<button id="plan-suggestion-dismiss" class="plan-suggestion-dismiss" type="button" aria-label="Dismiss Plan first suggestion"><svg class="ki" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-	</div>
 	<div id="ref-cap-notice"></div>
 	<div id="queue-list"></div>
 	<div id="queue-tip">Enter to queue · ⌘⏎ to steer</div>
@@ -3031,7 +2830,6 @@ body.chat-empty #key-hint.visible { display: block; }
 		</div>
 		<div id="input-footer">
 			<div id="input-controls-left">
-				<button id="mode-pill" type="button" onclick="openModePopover()" aria-label="Select composer mode"></button>
 				<button id="model-pill" type="button" onclick="openModelPopover()"></button>
 			</div>
 			<div id="input-controls-right">
@@ -3046,18 +2844,6 @@ body.chat-empty #key-hint.visible { display: block; }
 			</div>
 		</div>
 		<div id="context-popover"></div>
-		<div id="mode-popover">
-			<button class="mode-option" type="button" data-mode="agent">
-				<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 8.75c-2 0-3.5 1.5-3.5 3.25s1.5 3.25 3.5 3.25c3.6 0 5.4-6.5 9-6.5 2 0 3.5 1.5 3.5 3.25s-1.5 3.25-3.5 3.25c-3.6 0-5.4-6.5-9-6.5Z"/></svg>
-				<span>Agent</span>
-				<span class="mode-option-check"><svg class="ki" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
-			</button>
-			<button class="mode-option" type="button" data-mode="plan" title="Inspect assets and propose changes before editing">
-				<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="7" r="2"/><circle cx="6" cy="17" r="2"/><path d="M10 7h8"/><path d="M10 17h8"/></svg>
-				<span>Plan first</span>
-				<span class="mode-option-check"><svg class="ki" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
-			</button>
-		</div>
 		<div id="model-popover">
 			<input type="text" id="model-search" class="model-search" placeholder="Search models" aria-label="Search models" autocomplete="off" spellcheck="false">
 			<div id="model-list" class="model-list"></div>
@@ -4513,7 +4299,6 @@ let availableModels = [];
 let currentEffortLevel = 'auto';
 let currentThinkingMode = 'adaptive';
 let currentFastMode = false;
-let composerMode = 'agent';
 var currentHasSession = false;
 var currentEmail = '';
 // Telemetry-consent gate (shown after sign-in). Tri-state: "known" stays
@@ -4820,13 +4605,8 @@ const imagePreviewStrip = document.getElementById('image-preview-strip');
 const assetDropdownEl = document.getElementById('asset-dropdown');
 const inputHighlightEl = document.getElementById('input-highlight');
 const refCapNoticeEl = document.getElementById('ref-cap-notice');
-const planSuggestionEl = document.getElementById('plan-suggestion');
-const planSuggestionDismissEl = document.getElementById('plan-suggestion-dismiss');
-const modePillEl = document.getElementById('mode-pill');
-const modePopoverEl = document.getElementById('mode-popover');
 const contextIndicatorEl = document.getElementById('context-indicator');
 const contextPopoverEl = document.getElementById('context-popover');
-let dismissedPlanSuggestionValue = null;
 
 function addPendingImage(imageInfo) {
 	// imageInfo: {filename, path} — path is file:// URL for preview, filename for reading base64 at send
@@ -4863,206 +4643,6 @@ function renderImagePreviews() {
 function clearImagePreviews() {
 	pendingImages = [];
 	renderImagePreviews();
-}
-
-function composerModeIcon(mode) {
-	if (mode === 'plan') {
-		return '<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="7" r="2"/><circle cx="6" cy="17" r="2"/><path d="M10 7h8"/><path d="M10 17h8"/></svg>';
-	}
-	return '<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 8.75c-2 0-3.5 1.5-3.5 3.25s1.5 3.25 3.5 3.25c3.6 0 5.4-6.5 9-6.5 2 0 3.5 1.5 3.5 3.25s-1.5 3.25-3.5 3.25c-3.6 0-5.4-6.5-9-6.5Z"/></svg>';
-}
-
-function composerModeLabel(mode) {
-	return mode === 'plan' ? 'Plan first' : 'Agent';
-}
-
-function updateComposerModeUI() {
-	document.body.classList.toggle('mode-plan-active', composerMode === 'plan');
-	if (modePillEl) {
-		modePillEl.innerHTML = composerModeIcon(composerMode) +
-			'<span class="mode-label">' + composerModeLabel(composerMode) + '</span>' +
-			'<svg class="mode-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
-		modePillEl.classList.toggle('mode-plan', composerMode === 'plan');
-	}
-	if (modePopoverEl) {
-		modePopoverEl.querySelectorAll('.mode-option').forEach(function(btn) {
-			btn.classList.toggle('active', btn.dataset.mode === composerMode);
-		});
-	}
-}
-
-function setComposerMode(mode, options) {
-	if (mode !== 'agent' && mode !== 'plan') return;
-	composerMode = mode;
-	document.body.classList.toggle('mode-plan-active', composerMode === 'plan');
-	updateComposerModeUI();
-	if (mode === 'plan') {
-		hidePlanSuggestion(false);
-	} else {
-		updatePlanSuggestion();
-	}
-	// Remember the mode on the active tab so it survives tab switches and editor
-	// restarts. Skip when applying a restored mode (options.persist === false) to
-	// avoid a redundant save during load.
-	if (!options || options.persist !== false) {
-		var t = getActiveTab && getActiveTab();
-		if (t && t.mode !== mode) { t.mode = mode; persistTabs(); }
-	}
-	if (!options || options.focus !== false) {
-		inputEl.focus();
-	}
-}
-
-// Apply the active tab's remembered composer mode (defaults to agent).
-function applyTabComposerMode() {
-	var t = getActiveTab && getActiveTab();
-	setComposerMode(t && t.mode === 'plan' ? 'plan' : 'agent', { focus: false, persist: false });
-}
-
-function openModePopover() {
-	if (!modePopoverEl) return;
-	if (modePopoverEl.classList.contains('visible')) {
-		closeModePopover();
-		return;
-	}
-	closeContextPopover();
-	closeModelPopover();
-	updateComposerModeUI();
-	modePopoverEl.classList.add('visible');
-	positionModePopover();
-	setTimeout(function() {
-		document.addEventListener('keydown', modePopoverKeyHandler);
-		document.addEventListener('mousedown', modePopoverOutsideClick);
-		window.addEventListener('resize', closeModePopover);
-	}, 0);
-}
-
-function positionModePopover() {
-	if (!modePillEl || !modePopoverEl) return;
-	var pillRect = modePillEl.getBoundingClientRect();
-	var popoverRect = modePopoverEl.getBoundingClientRect();
-	var margin = 6;
-	var top = Math.max(8, pillRect.top - popoverRect.height - margin);
-	var left = pillRect.left;
-	var maxLeft = window.innerWidth - popoverRect.width - 8;
-	if (left > maxLeft) left = maxLeft;
-	if (left < 8) left = 8;
-	modePopoverEl.style.top = top + 'px';
-	modePopoverEl.style.left = left + 'px';
-}
-
-function closeModePopover() {
-	if (!modePopoverEl) return;
-	modePopoverEl.classList.remove('visible');
-	document.removeEventListener('keydown', modePopoverKeyHandler);
-	document.removeEventListener('mousedown', modePopoverOutsideClick);
-	window.removeEventListener('resize', closeModePopover);
-}
-
-function modePopoverOutsideClick(e) {
-	if (!modePopoverEl.contains(e.target) && e.target.id !== 'mode-pill' && !e.target.closest('#mode-pill')) {
-		closeModePopover();
-	}
-}
-
-function modePopoverKeyHandler(e) {
-	if (e.key === 'Escape') {
-		e.preventDefault();
-		closeModePopover();
-	}
-}
-
-if (modePopoverEl) {
-	modePopoverEl.querySelectorAll('.mode-option').forEach(function(btn) {
-		btn.addEventListener('click', function() {
-			setComposerMode(this.dataset.mode);
-			closeModePopover();
-		});
-	});
-}
-updateComposerModeUI();
-
-function isPlanSuggestionCandidate(value) {
-	var trimmed = (value || '').trimStart();
-	return composerMode !== 'plan' && trimmed.length > 0 && trimmed.charAt(0) !== '/' && /\bplan\b/i.test(trimmed);
-}
-
-function isPlanSuggestionVisible() {
-	return !!planSuggestionEl && planSuggestionEl.classList.contains('visible');
-}
-
-function showPlanSuggestion() {
-	if (!planSuggestionEl) return;
-	planSuggestionEl.classList.add('visible');
-}
-
-function hidePlanSuggestion(dismiss) {
-	if (!planSuggestionEl) return;
-	planSuggestionEl.classList.remove('visible');
-	if (dismiss) {
-		dismissedPlanSuggestionValue = inputEl.value;
-	}
-}
-
-function updatePlanSuggestion() {
-	if (!planSuggestionEl) return;
-	var value = inputEl.value;
-	if (dismissedPlanSuggestionValue !== null && value !== dismissedPlanSuggestionValue) {
-		dismissedPlanSuggestionValue = null;
-	}
-	if (isPlanSuggestionCandidate(value) && dismissedPlanSuggestionValue !== value && cmdFiltered.length === 0 && assetFiltered.length === 0) {
-		showPlanSuggestion();
-	} else {
-		hidePlanSuggestion(false);
-	}
-}
-
-function planTextAfterPlanTrigger(value) {
-	var remainder = (value || '').trimStart().replace(/^plan\b[:\s-]*/i, '');
-	return remainder.replace(/^mode\b[:\s-]*/i, '').trimStart();
-}
-
-function planPromptFromInput(value) {
-	var trimmed = (value || '').trimStart();
-	if (/^plan mode\b[:\s-]*/i.test(trimmed)) {
-		return trimmed;
-	}
-	var remainder = planTextAfterPlanTrigger(value);
-	if (!remainder) {
-		return 'Plan mode: create a plan for ';
-	}
-	if (/^(for|to|about)\b/i.test(remainder)) {
-		return 'Plan mode: create a plan ' + remainder;
-	}
-	return 'Plan mode: create a plan for ' + remainder;
-}
-
-function applyPlanModeSuggestion() {
-	inputEl.value = planTextAfterPlanTrigger(inputEl.value);
-	inputEl.selectionStart = inputEl.selectionEnd = inputEl.value.length;
-	dismissedPlanSuggestionValue = inputEl.value;
-	setComposerMode('plan', { focus: false });
-	hidePlanSuggestion(false);
-	hideCommandDropdown();
-	hideAssetDropdown();
-	autoResize();
-	inputEl.focus();
-}
-
-if (planSuggestionEl) {
-	planSuggestionEl.addEventListener('mousedown', function(e) {
-		if (e.target.closest('.plan-suggestion-dismiss')) return;
-		e.preventDefault();
-		applyPlanModeSuggestion();
-	});
-}
-if (planSuggestionDismissEl) {
-	planSuggestionDismissEl.addEventListener('mousedown', function(e) {
-		e.preventDefault();
-		e.stopPropagation();
-		hidePlanSuggestion(true);
-		inputEl.focus();
-	});
 }
 
 // ─── Asset @-mention Autocomplete ───
@@ -5110,7 +4690,6 @@ function showAssetDropdown(query) {
 			assetSelectedIndex = 0;
 			renderAssetDropdown();
 			assetDropdownEl.style.display = 'block';
-			hidePlanSuggestion(false);
 		});
 	}, 80);
 }
@@ -5767,6 +5346,10 @@ window.onCheckpointReport = function(reports) {
 	addOutcomeNotice(allRestored ? 'Changes restored' : 'Not everything was restored', lines);
 };
 
+// Prefix the agent puts on the user message of a read-only run (KismetAIRunMode
+// in C++; started over HTTP, or by an older version's Plan first mode). Context
+// for the model, never shown.
+var READ_ONLY_MARKER_RE = /^<run_mode>read-only<\/run_mode>\n\n/;
 function addPlanReady(data) {
 	if (data && (data.title || data.file_path)) {
 		renderPlanCard(data);
@@ -5898,7 +5481,6 @@ function renderPlanCard(data) {
 			// user-message broadcast (the long "Implement this approved plan…"
 			// prompt) — didOriginateSend makes onUserMessageBroadcast skip it.
 			// No user bubble is shown for a Build click: the run just starts.
-			setComposerMode('agent', { focus: false });
 			didOriginateSend = true;
 			moveInputToBottom();
 			beginRun();
@@ -7104,7 +6686,6 @@ function positionContextPopover() {
 
 function openContextPopover() {
 	if (!contextPopoverEl) return;
-	closeModePopover();
 	closeModelPopover();
 	renderContextPopover();
 	contextPopoverEl.classList.add('visible');
@@ -8044,15 +7625,10 @@ function gatherComposerPayload(droppedCallback) {
 		allRefs = allRefs.slice(0, REF_MAX);
 	}
 	var refsJson = JSON.stringify(allRefs);
-	// Match the idle send path: apply plan-mode wrapping before ref expansion so a
-	// queued/steered message behaves identically to one sent directly.
-	var wireText = composerMode === 'plan' ? planPromptFromInput(rawText) : rawText;
-	var expandedText = expandPastedTextRefs(wireText);
+	var expandedText = expandPastedTextRefs(rawText);
 
 	// Clear composer eagerly so the UI feels responsive
 	inputEl.value = '';
-	hidePlanSuggestion(false);
-	closeModePopover();
 	autoResize();
 
 	if (droppedCount > 0 && typeof droppedCallback === 'function') {
@@ -8172,7 +7748,6 @@ function handleSendOrStop() {
 			}
 
 			var imagesToShow = pendingImages.length > 0 ? pendingImages.slice() : null;
-			var wireText = composerMode === 'plan' ? planPromptFromInput(rawText) : rawText;
 			didOriginateSend = true;
 			addUserMessage(rawText, imagesToShow);
 			updateActiveTabTitle(rawText);
@@ -8186,10 +7761,8 @@ function handleSendOrStop() {
 			agentRunStartMarker = chatEl.lastElementChild;
 			startAgentRunTimer();
 			showWaiting();
-			var expandedText = expandPastedTextRefs(wireText);
+			var expandedText = expandPastedTextRefs(rawText);
 			inputEl.value = '';
-			hidePlanSuggestion(false);
-			closeModePopover();
 			autoResize();
 			btnSend.disabled = true;
 
@@ -8275,7 +7848,6 @@ function showCommandDropdown(filter) {
 	cmdSelectedIndex = 0;
 	renderCommandDropdown();
 	cmdDropdown.style.display = 'block';
-	hidePlanSuggestion(false);
 }
 
 function hideCommandDropdown() {
@@ -8304,7 +7876,6 @@ function executeCommand(cmd) {
 	inputEl.value = '';
 	autoResize();
 	hideCommandDropdown();
-	hidePlanSuggestion(false);
 
 	switch (cmd.name) {
 			case '/clear':
@@ -9337,7 +8908,6 @@ function openModelPopover() {
 		return;
 	}
 	closeContextPopover();
-	closeModePopover();
 	if (availableModels.length === 0) {
 		waitForBridge().then(function() {
 			window.ue.kismetai.getavailablemodels().then(function(result) {
@@ -10266,19 +9836,6 @@ inputEl.addEventListener('keydown', function(e) {
 		}
 	}
 
-	if (isPlanSuggestionVisible()) {
-		if (e.key === 'Tab' && e.shiftKey) {
-			e.preventDefault();
-			applyPlanModeSuggestion();
-			return;
-		}
-		if (e.key === 'Escape') {
-			e.preventDefault();
-			hidePlanSuggestion(true);
-			return;
-		}
-	}
-
 	// Backspace at the end of a complete inline @mention removes the whole token
 	// (and its trailing space) in one keystroke, not one character at a time.
 	if (e.key === 'Backspace' && inputEl.selectionStart === inputEl.selectionEnd && pendingRefs.length) {
@@ -10334,7 +9891,6 @@ inputEl.addEventListener('input', function() {
 	if (val.startsWith('/') && !val.includes(' ')) {
 		showCommandDropdown(val);
 		hideAssetDropdown();
-		hidePlanSuggestion(false);
 	} else {
 		hideCommandDropdown();
 		// Detect active @<query> token at caret
@@ -10342,10 +9898,8 @@ inputEl.addEventListener('input', function() {
 		var atQuery = getAtTokenAtCaret(val, caret);
 		if (atQuery !== null) {
 			showAssetDropdown(atQuery);
-			hidePlanSuggestion(false);
 		} else {
 			hideAssetDropdown();
-			updatePlanSuggestion();
 		}
 	}
 });
@@ -10637,8 +10191,6 @@ function switchToTab(tabId) {
 	renderTodosDock(tabTodos[activeTabId]);
 	renderReviewDock(tabDiff[activeTabId]);
 
-	// Restore the tab's remembered composer mode (plan vs agent).
-	applyTabComposerMode();
 
 	renderTabs();
 	scrollToBottom(true);
@@ -10657,7 +10209,7 @@ function updateActiveTabTitle(text) {
 	// Use first 60 chars of first user message as title. Strip any leading
 	// agent-prepended "<references>...</references>" block first so the tab shows
 	// the prompt, not the machine context (mirrors the history-panel strip in C++).
-	var title = text.replace(/^<references>\n[\s\S]*?<\/references>\n*/, '')
+	var title = text.replace(READ_ONLY_MARKER_RE, '').replace(/^<references>\n[\s\S]*?<\/references>\n*/, '')
 		.replace(/^Blueprint:.*?\n\n/s, '').trim();
 	if (title.length > 60) title = title.substring(0, 60) + '...';
 	if (title) {
@@ -10771,12 +10323,10 @@ function restoreTabsFromDisk() {
 					try { entries = JSON.parse(entriesJson); } catch(e) { entries = []; }
 					clearChatToIntro();
 					replaySessionEntries(entries);
-					applyTabComposerMode();
 					// Request diff state AFTER chat content is restored
 					window.ue.kismetai.requestdiffstate();
 				});
 			} else {
-				applyTabComposerMode();
 				// No session to load — still request diff state in case it was persisted
 				window.ue.kismetai.requestdiffstate();
 			}
@@ -11055,6 +10605,8 @@ function replaySessionEntriesInner(entries) {
 			activeToolGroup = null;
 			finalizeActivityLog();
 			var msgText = entry.content || '';
+			// A read-only run's message carries a marker for the model.
+			msgText = msgText.replace(READ_ONLY_MARKER_RE, '');
 			// The agent prepends a "<references>...</references>" block (built from
 			// @-mentions) and persists it with the message so resumed sessions keep
 			// that context. It's internal context, never shown in the live bubble, so
@@ -11069,8 +10621,8 @@ function replaySessionEntriesInner(entries) {
 			if (/^Implement this approved plan\. The plan file is at [^\n]+\.\n\n/.test(msgText)) {
 				continue;
 			}
-			// Plan-mode input is rewritten to "Plan mode: create a plan …" before
-			// being sent/persisted; strip that injected tag on replay.
+			// Older versions rewrote Plan first input to "Plan mode: create a plan …"
+			// before sending it; strip that injected tag on replay.
 			msgText = msgText.replace(/^Plan mode:\s*/i, '');
 			addUserMessage(msgText, null);
 		}

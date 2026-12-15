@@ -34,7 +34,7 @@ namespace
 		return Plugin.IsValid() ? Plugin->GetDescriptor().VersionName : FString();
 	}
 
-	// A fresh agent per call: the agent's run state (plan mode, cancellation
+	// A fresh agent per call: the agent's run state (cancellation
 	// tree) is per-run, and nothing should carry from one external call to the
 	// next. Construction is cheap and makes no network calls; the model client
 	// it builds is never used on this path.

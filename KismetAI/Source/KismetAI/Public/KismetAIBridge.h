@@ -216,7 +216,7 @@ public:
 	UFUNCTION()
 	void OpenInBrowser(const FString& Url);
 
-	/** Build (execute) a saved plan: reads the .plan.md and starts a fresh agent run to implement it. */
+	/** Build a plan saved by an older version (a card in a replayed session): reads the .plan.md and starts a run to implement it. */
 	UFUNCTION()
 	void BuildPlan(const FString& FilePath);
 

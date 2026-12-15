@@ -157,7 +157,7 @@ bool FScopedPolicy_EveryMutatingToolClassified::RunTest(const FString& Parameter
 	{
 		const FKismetAIToolDefinition* Def = FKismetAIToolRegistry::Find(Name);
 		const FKismetAIOperation Op = KismetAIAuthority::DescribeOperation(Name, MakeShared<FJsonObject>());
-		if (Def->IsAllowedInPlanMode())
+		if (Def->IsReadOnlySafe())
 		{
 			TestFalse(*FString::Printf(TEXT("%s needs no authority"), *Name), Op.RequiresAuthority());
 			continue;
@@ -401,8 +401,8 @@ bool FScopedPolicy_VerdictsByCaller::RunTest(const FString& Parameters)
 		Policy.Evaluate(PolicyCtx(TEXT("read_blueprint"), Compile(TEXT("/Game/A/BP_X")), EKismetAIEntryPoint::Mcp)).Decision == EPolicyDecision::Allow);
 
 	FPolicyContext Plan = PolicyCtx(TEXT("compile_blueprint"), Compile(TEXT("/Game/A/BP_X")), EKismetAIEntryPoint::InProcess);
-	Plan.bPlanModeActive = true;
-	TestEqual(TEXT("plan mode still refuses first"), Policy.Evaluate(Plan).ErrorCode, FString(TEXT("PLAN_MODE_READONLY")));
+	Plan.bReadOnly = true;
+	TestEqual(TEXT("a read-only run still refuses first"), Policy.Evaluate(Plan).ErrorCode, FString(TEXT("READ_ONLY_RUN")));
 
 	// A bare name cannot be judged off the game thread; admission (with no
 	// resolver to find it) refuses it rather than guessing.

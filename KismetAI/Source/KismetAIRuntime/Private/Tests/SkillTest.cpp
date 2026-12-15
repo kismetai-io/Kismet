@@ -52,7 +52,7 @@ bool FSkillInvalid::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkillDispatch, "KismetAI.Skills.PermissionBeforeDispatch", SkillTestFlags)
 bool FSkillDispatch::RunTest(const FString&)
 {
-	FScriptedModelClient Model({MakeToolTurn(TEXT("1"), TEXT("enter_plan_mode")), MakeTextTurn(TEXT("done"))});
+	FScriptedModelClient Model({MakeToolTurn(TEXT("1"), TEXT("update_todos")), MakeTextTurn(TEXT("done"))});
 	FScriptedToolInvoker Tools;
 	FEventRecorder Rec;
 	FKismetAIAgentConfig Config;
@@ -142,22 +142,25 @@ bool FSkillAllowedDispatch::RunTest(const FString&)
 	}
 	return true;
 }
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkillPlanIntersection, "KismetAI.Skills.PlanModeStillRestrictsDeclaredTools", SkillTestFlags)
-bool FSkillPlanIntersection::RunTest(const FString&)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkillReadOnlyIntersection, "KismetAI.Skills.ReadOnlyRunStillRestrictsDeclaredTools", SkillTestFlags)
+bool FSkillReadOnlyIntersection::RunTest(const FString&)
 {
 	const auto Args = MakeShared<FJsonObject>();
 	Args->SetStringField(TEXT("blueprint"), TEXT("/Game/BP_Test"));
-	FScriptedModelClient Model({MakeToolTurn(TEXT("1"), TEXT("enter_plan_mode")), MakeToolTurn(TEXT("2"), TEXT("compile_blueprint"), Args), MakeTextTurn(TEXT("done"))});
+	FScriptedModelClient Model({MakeToolTurn(TEXT("1"), TEXT("compile_blueprint"), Args), MakeTextTurn(TEXT("done"))});
 	FScriptedToolInvoker Tools;
 	FEventRecorder Rec;
 	FKismetAIAgentConfig Config;
 	Config.bSkillRestricted = true;
-	Config.SkillTools = {TEXT("enter_plan_mode"), TEXT("compile_blueprint")};
+	Config.SkillTools = {TEXT("compile_blueprint")};
 	Config.MaxSteps = 4;
 	Config.MaxRetries = 0;
 	FKismetAIAgent Agent(Tools, Model, Config);
+	Agent.SetReadOnly(true);
 	Agent.RunTask(TEXT("plan"), Rec.MakeCallback());
-	TestEqual(TEXT("skill cannot grant mutation in plan mode"), Tools.CallLog.Num(), 0);
+	TestEqual(TEXT("skill cannot grant mutation in a read-only run"), Tools.CallLog.Num(), 0);
+	const FString* Result = Rec.FirstJsonOfType(TEXT("tool_result"));
+	TestTrue(TEXT("refused as a read-only run"), Result && Result->Contains(TEXT("READ_ONLY_RUN")));
 	return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkillRunSetup, "KismetAI.Skills.DirectRouteNoAccountRequired", SkillTestFlags)

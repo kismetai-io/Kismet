@@ -14,7 +14,7 @@ namespace KismetAIExternalRuns
 {
 	FString SseEventNameFor(const FString& Type)
 	{
-		if (Type == TEXT("done") || Type == TEXT("error") || Type == TEXT("plan_ready")
+		if (Type == TEXT("done") || Type == TEXT("error")
 			|| Type == TEXT("text_delta") || Type == TEXT("text_start") || Type == TEXT("text_end")
 			|| Type == TEXT("run"))
 		{

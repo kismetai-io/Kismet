@@ -6,7 +6,7 @@
 // Before this, the only thing between the model and an asset mutation was a
 // name allowlist consulted inside the dispatcher, plus provider-key checks at
 // the entry points. That is a workflow restriction, not an authorization
-// boundary: it answers "is the agent in plan mode", not "is this call allowed to
+// boundary: it answers "is the run read-only", not "is this call allowed to
 // happen". KismetAI mutates project assets inside a long-lived editor process,
 // and every production coding agent surveyed decides allow/deny/ask immediately
 // before the side effect. Unreal transactions help recovery; they are not
@@ -17,7 +17,7 @@
 // mechanism ships ON and the prompting ships OFF (see FDefaultToolPolicy).
 //
 // The module's shipping policy is FKismetAIScopedToolPolicy, which adds
-// scoped authority (KismetAIAuthority.h) on top of the plan-mode rule. A
+// scoped authority (KismetAIAuthority.h) on top of the read-only rule. A
 // mutation needs a grant covering the caller, the operation class and the
 // normalized asset; an interactive caller is asked, an unattended one is
 // refused. Inability to ask is never permission.
@@ -58,8 +58,8 @@ struct KISMETAIRUNTIME_API FPolicyVerdict
 
 	EApprovalScope Scope = EApprovalScope::Once;
 
-	// Stable error code a Deny is reported with. PLAN_MODE_READONLY is the one
-	// the system prompt teaches the model; other refusals use POLICY_DENIED.
+	// Stable error code a Deny is reported with. READ_ONLY_RUN is the refusal
+	// of a read-only run; other refusals use POLICY_DENIED.
 	FString ErrorCode;
 
 	// Set on an Ask from a policy that binds approvals to one normalized
@@ -86,11 +86,21 @@ struct KISMETAIRUNTIME_API FPolicyVerdict
 	}
 };
 
+namespace KismetAIRunMode
+{
+	// Prefixed to the user message of a read-only run, in the request and in the
+	// journal. It tells the model what the tool policy enforces (the system
+	// prompt explains it); the panel and the session list strip it when they show the message.
+	KISMETAIRUNTIME_API const FString& ReadOnlyMarker();
+}
+
 // What the policy is deciding about.
 struct KISMETAIRUNTIME_API FPolicyContext
 {
 	FString ToolName;
-	bool bPlanModeActive = false;
+
+	// The run may inspect and propose, not mutate. Set by the run's owner.
+	bool bReadOnly = false;
 
 	// False for headless runs (evals, automation). An Ask cannot be answered by
 	// anyone, so policies refuse instead of asking — never allow.
@@ -163,13 +173,13 @@ public:
 	bool HasSessionGrant(EToolCapability Capability) const { return SessionGrants.Contains(Capability); }
 
 	// Rule 1 on its own, shared with the scoped policy.
-	static TOptional<FPolicyVerdict> EvaluatePlanMode(const FPolicyContext& Context);
+	static TOptional<FPolicyVerdict> EvaluateReadOnly(const FPolicyContext& Context);
 
 private:
 	TSet<EToolCapability> SessionGrants;
 };
 
-// The shipping policy: plan mode, then scoped authority.
+// The shipping policy: the read-only rule, then scoped authority.
 //
 //   - Inspect / AgentState tools, and read-only batches, need no authority.
 //   - InProcess callers keep the editor's authority (code already inside the

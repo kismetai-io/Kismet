@@ -35,7 +35,8 @@
 //       "is_mutation":bool,
 //       "status":"succeeded"|"failed"|"short_circuited"|"not_started",
 //       "attempted":bool,              // handed to the executor; side effects possible
-//       "not_started_reason":"cancelled",          // only when status == not_started
+//       "not_started_reason":"cancelled",          // only when status == not_started;
+//                                                  // "read_only_run" for a read-only refusal
 //       "mutation_outcome":{...},      // FKismetAIMutationOutcome::ToJson, when the result carried one
 //       "results":[ {"type":"tool_result","tool_use_id":ID,"content":"...","is_error":bool} ]}
 //    `type` and `results` deliberately match the legacy batch entry so the

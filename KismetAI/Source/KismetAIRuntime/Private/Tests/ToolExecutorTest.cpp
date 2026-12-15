@@ -56,44 +56,44 @@ namespace
 		return A;
 	}
 
-	FToolCallContext MakeCtx(const TCHAR* Tool, TSharedPtr<FJsonObject> Args, bool bPlanMode = false)
+	FToolCallContext MakeCtx(const TCHAR* Tool, TSharedPtr<FJsonObject> Args, bool bReadOnly = false)
 	{
 		FToolCallContext C;
 		C.ToolName = Tool;
 		C.Caller = FKismetAICallerContext::InProcess();
 		C.Arguments = Args;
 		C.RequestBody = Args;
-		C.bPlanModeActive = bPlanMode;
+		C.bReadOnly = bReadOnly;
 		C.DefaultMaxResultChars = 30000;
 		return C;
 	}
 }
 
-// Step 1 refuses before step 4: a mutation in plan mode must not reach the editor.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FExec_PlanModeRefusesBeforeDispatch, "KismetAI.ToolExecutor.PlanModeRefusesBeforeDispatch", ExecFlags)
-bool FExec_PlanModeRefusesBeforeDispatch::RunTest(const FString& Parameters)
+// Step 1 refuses before step 4: a mutation in a read-only run must not reach the editor.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FExec_ReadOnlyRefusesBeforeDispatch, "KismetAI.ToolExecutor.ReadOnlyRefusesBeforeDispatch", ExecFlags)
+bool FExec_ReadOnlyRefusesBeforeDispatch::RunTest(const FString& Parameters)
 {
 	FRecordingInvoker Invoker;
 	FKismetAIToolExecutor Executor(Invoker);
 
 	const FToolCallOutcome Out = Executor.Execute(
-		MakeCtx(TEXT("edit_blueprint"), ExecArgs(TEXT("/Game/BP")), /*bPlanMode=*/true));
+		MakeCtx(TEXT("edit_blueprint"), ExecArgs(TEXT("/Game/BP")), /*bReadOnly=*/true));
 
 	TestTrue(TEXT("refused"), Out.bIsError);
-	TestTrue(TEXT("with a plan-mode error code"), Out.ResultForModel.Contains(TEXT("PLAN_MODE_READONLY")));
+	TestTrue(TEXT("with a plan-mode error code"), Out.ResultForModel.Contains(TEXT("READ_ONLY_RUN")));
 	TestEqual(TEXT("and the editor was never reached"), Invoker.Calls, 0);
 	return true;
 }
 
-// A read is permitted in plan mode and does reach the editor.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FExec_PlanModeAllowsReads, "KismetAI.ToolExecutor.PlanModeAllowsReads", ExecFlags)
-bool FExec_PlanModeAllowsReads::RunTest(const FString& Parameters)
+// A read is permitted in a read-only run and does reach the editor.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FExec_ReadOnlyAllowsReads, "KismetAI.ToolExecutor.ReadOnlyAllowsReads", ExecFlags)
+bool FExec_ReadOnlyAllowsReads::RunTest(const FString& Parameters)
 {
 	FRecordingInvoker Invoker;
 	FKismetAIToolExecutor Executor(Invoker);
 
 	const FToolCallOutcome Out = Executor.Execute(
-		MakeCtx(TEXT("read_blueprint"), ExecArgs(TEXT("/Game/BP")), /*bPlanMode=*/true));
+		MakeCtx(TEXT("read_blueprint"), ExecArgs(TEXT("/Game/BP")), /*bReadOnly=*/true));
 
 	TestFalse(TEXT("not refused"), Out.bIsError);
 	TestEqual(TEXT("dispatched once"), Invoker.Calls, 1);
@@ -126,12 +126,12 @@ bool FExec_PolicyPrecedesValidation::RunTest(const FString& Parameters)
 	FRecordingInvoker Invoker;
 	FKismetAIToolExecutor Executor(Invoker);
 
-	// Both wrong: a mutation in plan mode AND missing required arguments.
+	// Both wrong: a mutation in a read-only run AND missing required arguments.
 	const FToolCallOutcome Out = Executor.Execute(
-		MakeCtx(TEXT("edit_blueprint"), MakeShared<FJsonObject>(), /*bPlanMode=*/true));
+		MakeCtx(TEXT("edit_blueprint"), MakeShared<FJsonObject>(), /*bReadOnly=*/true));
 
 	TestTrue(TEXT("reports the plan-mode refusal, not the validation error"),
-		Out.ResultForModel.Contains(TEXT("PLAN_MODE_READONLY")));
+		Out.ResultForModel.Contains(TEXT("READ_ONLY_RUN")));
 	return true;
 }
 
@@ -218,7 +218,7 @@ bool FExec_UnknownToolRefusedBeforeDispatch::RunTest(const FString& Parameters)
 
 	// Agent-local tools act on one agent's run state; the shared service never
 	// executes them, whoever asks.
-	const FToolCallOutcome Local = Executor.Execute(MakeCtx(TEXT("enter_plan_mode"), MakeShared<FJsonObject>()));
+	const FToolCallOutcome Local = Executor.Execute(MakeCtx(TEXT("update_todos"), MakeShared<FJsonObject>()));
 	TestEqual(TEXT("agent-local tool never reaches dispatch"), Invoker.Calls + Invoker.Refusals, 0);
 	TestEqual(TEXT("agent-local tool is UNKNOWN_TOOL here"), Local.Typed.ErrorCode, FString(TEXT("UNKNOWN_TOOL")));
 	return true;

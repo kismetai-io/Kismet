@@ -189,7 +189,7 @@ FToolCallOutcome FKismetAIToolExecutor::Execute(const FToolCallContext& Context)
 	// 1. Policy — allow, deny, or ask, before anything happens.
 	FPolicyContext PolicyCtx;
 	PolicyCtx.ToolName = Context.ToolName;
-	PolicyCtx.bPlanModeActive = Context.bPlanModeActive;
+	PolicyCtx.bReadOnly = Context.bReadOnly;
 	PolicyCtx.bInteractiveAllowed = Context.bInteractiveAllowed;
 	PolicyCtx.Caller = Context.Caller;
 	PolicyCtx.Mode = Mode;
@@ -201,8 +201,7 @@ FToolCallOutcome FKismetAIToolExecutor::Execute(const FToolCallContext& Context)
 
 	if (Verdict.Decision == EPolicyDecision::Deny)
 	{
-		// PLAN_MODE_READONLY is the code the system prompt teaches the model to
-		// recognise; other denials carry their own code.
+		// A denial carries its own code (READ_ONLY_RUN for a read-only run).
 		const FString Code = Verdict.ErrorCode.IsEmpty() ? FString(TEXT("POLICY_DENIED")) : Verdict.ErrorCode;
 		Outcome.bWasDenied = true;
 		return Refuse(RefusalModelString(Code, Verdict.Reason),

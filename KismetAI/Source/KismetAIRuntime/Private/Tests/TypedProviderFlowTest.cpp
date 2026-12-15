@@ -108,7 +108,7 @@ bool FTypedProvider_InvalidInitialArguments::RunTest(const FString& Parameters)
 {
 	using namespace KismetAIFixtureTransport;
 	FAnthropicStreamBuilder Stream;
-	Stream.MessageStart().Raw(TEXT("event: content_block_start\ndata: {\"content_block\":{\"type\":\"tool_use\",\"id\":\"bad\",\"name\":\"enter_plan_mode\",\"input\":\"invalid\"},\"index\":0}\n\n"))
+	Stream.MessageStart().Raw(TEXT("event: content_block_start\ndata: {\"content_block\":{\"type\":\"tool_use\",\"id\":\"bad\",\"name\":\"discover_tools\",\"input\":\"invalid\"},\"index\":0}\n\n"))
 		.BlockStop().MessageEnd(TEXT("tool_use"));
 	FScriptedAttempt Attempt;
 	Attempt.Bytes = Stream.Bytes();
