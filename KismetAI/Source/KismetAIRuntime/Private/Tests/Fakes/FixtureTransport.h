@@ -159,11 +159,12 @@ namespace KismetAIFixtureTransport
 	};
 
 	// Decode and classify one attempt through the production code.
-	inline FModelCallOutcome RunAttempt(const FScriptedAttempt& Attempt, const FModelCallbacks& Callbacks,
-		TFunctionRef<bool()> IsCancelled, const FString& Model = TEXT("claude-sonnet-4-6"))
+	// Decode and classify one attempt with a provider the caller already used
+	// to build the request, as FKismetAICurlModelClient::Call does.
+	inline FModelCallOutcome RunAttemptWith(ILLMProvider& Provider, const FScriptedAttempt& Attempt,
+		const FModelCallbacks& Callbacks, TFunctionRef<bool()> IsCancelled)
 	{
-		TUniquePtr<ILLMProvider> Provider = MakeProviderForModel(Model);
-		TSharedPtr<ILLMStreamState> State = Provider->CreateStreamState();
+		TSharedPtr<ILLMStreamState> State = Provider.CreateStreamState();
 		State->OnThinkingComplete = Callbacks.OnThinkingComplete;
 		State->OnThinkingDelta = Callbacks.OnThinkingDelta;
 
@@ -178,10 +179,17 @@ namespace KismetAIFixtureTransport
 
 		FUTF8ToTCHAR Conv(reinterpret_cast<const ANSICHAR*>(Attempt.Bytes.GetData()), Attempt.Bytes.Num());
 		const FString Raw(Conv.Length(), Conv.Get());
-		FModelCallOutcome Outcome = FKismetAICurlModelClient::ClassifyAttempt(*Provider, *State, Raw,
+		FModelCallOutcome Outcome = FKismetAICurlModelClient::ClassifyAttempt(Provider, *State, Raw,
 			Attempt.ExitCode, Attempt.HttpStatus, /*bExecOk=*/true, IsCancelled());
 		if (Attempt.OnClassified) { Attempt.OnClassified(); }
 		return Outcome;
+	}
+
+	inline FModelCallOutcome RunAttempt(const FScriptedAttempt& Attempt, const FModelCallbacks& Callbacks,
+		TFunctionRef<bool()> IsCancelled, const FString& Model = TEXT("claude-sonnet-4-6"))
+	{
+		TUniquePtr<ILLMProvider> Provider = MakeProviderForModel(Model);
+		return RunAttemptWith(*Provider, Attempt, Callbacks, IsCancelled);
 	}
 
 	// IKismetAIModelClient over scripted attempts: Call runs the next attempt,
@@ -210,7 +218,9 @@ namespace KismetAIFixtureTransport
 			CapturedConfigs.Add(Request.Config);
 			CapturedMessages.Add(KismetAIAgentCodec::FromAnthropicArray(KismetAIAgentCodec::ToAnthropicArray(Request.Messages)));
 			const FScriptedAttempt& Attempt = Attempts[Next++];
-			return RunAttempt(Attempt, Callbacks, [this]() { return static_cast<bool>(bCancelled); }, Request.Config.Model);
+			// The provider that built the request decodes its stream, as in
+			// production (it tags replay data with the model it asked for).
+			return RunAttemptWith(*Encoder, Attempt, Callbacks, [this]() { return static_cast<bool>(bCancelled); });
 		}
 
 		virtual FModelCallOutcome CallWithRetry(const FModelCallRequest& Request, const FModelCallbacks& Callbacks) override
