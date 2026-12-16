@@ -405,6 +405,7 @@ FString UKismetAIBridge::GetNudgeState()
 	State->SetBoolField(TEXT("marketingKnown"), bSignedIn && KismetAIAuth::IsMarketingStateKnown());
 	State->SetBoolField(TEXT("marketingOptedIn"), KismetAIAuth::IsMarketingOptedIn());
 	State->SetBoolField(TEXT("marketingDismissed"), KismetAIAuth::IsMarketingPromptDismissed());
+	State->SetBoolField(TEXT("accountAsked"), FKismetAIModule::Get().GetAgentConfig().bAccountWelcomeSeen);
 	State->SetNumberField(TEXT("completedRuns"), FCString::Atoi(*CompletedRuns));
 	for (const TCHAR* Card : NudgeCards)
 	{
@@ -548,6 +549,17 @@ void UKismetAIBridge::OpenApiKeys(const FString& ProviderId)
 	{
 		AsyncTask(ENamedThreads::GameThread, [Id]() { SKismetAISettingsDialog::OpenAsWindow(Id); });
 	}
+}
+
+void UKismetAIBridge::StartProviderSignIn(const FString& ProviderId)
+{
+	const FString Id = ProviderId.TrimStartAndEnd();
+	AsyncTask(ENamedThreads::GameThread, [Id]() { SKismetAISettingsDialog::OpenAndSignIn(Id); });
+}
+
+void UKismetAIBridge::TestConnection()
+{
+	FKismetAIModule::Get().TestConnection();
 }
 
 // Forward declaration — defined in the Session management section below.
@@ -930,6 +942,7 @@ FString UKismetAIBridge::GetProviders()
 		Row->SetStringField(TEXT("key_env"), Profile.KeyEnvVar);
 		Row->SetBoolField(TEXT("plan"), Profile.bPlan);
 		Row->SetStringField(TEXT("plan_notice"), Profile.PlanNotice);
+		Row->SetBoolField(TEXT("sign_in"), Profile.SignIn != EKismetAISignInFlow::None);
 		Row->SetStringField(TEXT("base_url"), KismetAIProviders::GetBaseUrl(Config, Profile));
 		Row->SetBoolField(TEXT("base_url_overridden"), Config.ProviderBaseUrls.Contains(Profile.Id));
 		Row->SetBoolField(TEXT("active"), Profile.Id == ActiveId);

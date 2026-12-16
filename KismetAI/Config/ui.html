@@ -1824,20 +1824,48 @@ body:not(.chat-empty) #input-disclaimer { display: none; }
 	text-align: center;
 }
 body.chat-empty #account-hint.visible { display: block; }
-/* New-chat screen: the selected model's provider has no key yet. Takes the
-   place of #account-hint while shown; a run cannot start without it. */
-#key-hint {
-	display: none;
-	padding-top: 8px;
-	font-size: 12px;
-	color: var(--ue-dim);
-	text-align: center;
+/* New-chat screen: connect a model, then how its test went (renderConnect). */
+.connect-card { display: flex; flex-direction: column; gap: 12px; padding: 0 6px; }
+.connect-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--ue-foreground-header); }
+.connect-text { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ue-foreground); }
+.connect-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ue-dim); }
+.connect-group { display: flex; flex-direction: column; gap: 4px; }
+.connect-group-title { font-size: 12px; color: var(--ue-dim); }
+.connect-option {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 9px 12px;
+	background: var(--ue-panel);
+	border: 1px solid var(--ue-border);
+	border-radius: 6px;
+	color: var(--ue-foreground);
+	font-family: inherit;
+	font-size: 13px;
+	text-align: left;
+	cursor: pointer;
 }
-body.chat-empty #key-hint.visible { display: block; }
-#key-hint a { color: var(--ue-primary-soft); cursor: pointer; text-decoration: underline; margin-left: 6px; }
-/* The pre-run provider check refused the selection (rejected key, no credit,
-   unknown model, local server down). */
-#key-hint.check-blocked #key-hint-text { color: var(--ue-warning); }
+.connect-option:hover, .connect-option:focus-visible { border-color: var(--ue-primary-hover); color: var(--ue-foreground-hover); outline: none; }
+.connect-option-name { flex: 1 1 0; min-width: 0; }
+.connect-option-action { flex: none; font-size: 12px; color: var(--ue-primary-soft); }
+.connect-links { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.connect-link {
+	padding: 0;
+	background: transparent;
+	border: none;
+	color: var(--ue-primary-soft);
+	font-family: inherit;
+	font-size: 12px;
+	text-decoration: underline;
+	cursor: pointer;
+}
+.connect-link:hover, .connect-link:focus-visible { color: var(--ue-foreground-hover); outline: none; }
+.connect-status { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; color: var(--ue-foreground); }
+.connect-status .ki { flex: none; margin-top: 2px; }
+.connect-status.ok .ki { color: var(--ue-success); }
+.connect-status.blocked .ki { color: var(--ue-error); }
+.connect-status.warning .ki { color: var(--ue-warning); }
 #account-hint a { color: var(--ue-primary-soft); cursor: pointer; text-decoration: underline; margin-left: 6px; }
 #account-hint a.dim { color: var(--ue-dim); }
 #login-prompt .login-optional { color: var(--ue-dim); font-size: 12px; margin-top: -8px; }
@@ -2868,7 +2896,6 @@ body.chat-empty #key-hint.visible { display: block; }
 			</div>
 		</div>
 	</div>
-	<div id="key-hint"><span id="key-hint-text"></span><a id="key-hint-link" onclick="keyHintAction()">Connect</a></div>
 	<div id="account-hint">Sign in to send bug reports from the editor.<a onclick="requestAccountLogin()">Sign in</a><a class="dim" onclick="dismissAccountHint()">Not now</a></div>
 	<div id="input-disclaimer">Kismet can make mistakes. Check the results.</div>
 </div>
@@ -4362,6 +4389,7 @@ const INTRO_HTML = '<div class="intro-screen">' +
 		'<div class="intro-title">Kismet</div>' +
 		'<div class="intro-version">{{KISMETAI_VERSION}}</div>' +
 	'</div>' +
+	'<div class="intro-group intro-connect" hidden></div>' +
 	'<div class="intro-group intro-starters"></div>' +
 	'<div class="intro-group intro-recent" hidden></div>' +
 '</div>';
@@ -4378,6 +4406,16 @@ var INTRO_STARTERS_PROJECT = [
 	{ icon: 'search', label: 'Find Blueprints with compile errors', prompt: 'Find Blueprints in this project that have compile errors.' },
 	{ icon: 'bp', label: 'Create a new Actor Blueprint', prompt: 'Create a new Actor Blueprint that ' }
 ];
+// The one starter that is sent on click: a small, safe first change that shows
+// the whole loop. The Blueprint it makes opens when the run ends.
+var DEMO_BLUEPRINT_PATH = '/Game/KismetDemo/BP_KismetDemo';
+var DEMO_PROMPT = 'Build a small demo Actor Blueprint at ' + DEMO_BLUEPRINT_PATH + '. If it already exists, only add what is missing.\n'
+	+ '1. Give it a StaticMesh component named Cube that uses /Engine/BasicShapes/Cube.\n'
+	+ '2. Add an instance-editable float variable RotationSpeed with the default 90.\n'
+	+ '3. On Event Tick, rotate the actor around its Z axis by RotationSpeed times Delta Seconds.\n'
+	+ '4. Compile it and fix any errors.\n'
+	+ 'Do not change any other asset. Finish with two short sentences: what you built, and how to see it spin.';
+var demoRun = false;
 var introRecentSessions = null;
 
 function hydrateIntro() {
@@ -4386,9 +4424,13 @@ function hydrateIntro() {
 	var starters = intro.querySelector('.intro-starters');
 	if (starters) {
 		var hasBp = !!activeBlueprintPath;
+		var needsModel = renderConnect(intro.querySelector('.intro-connect'));
+		starters.hidden = needsModel || providersPending;
 		var list = hasBp ? INTRO_STARTERS_BLUEPRINT : INTRO_STARTERS_PROJECT;
 		starters.innerHTML = '<div class="intro-group-title">' +
 			escapeHtml(hasBp ? 'Start in ' + assetShortName(activeBlueprintPath) : 'Start here') + '</div>' +
+			'<button type="button" class="intro-item" data-demo="1" title="Creates ' + DEMO_BLUEPRINT_PATH + ' with your model, compiles it and opens it">' + kIcon('build') +
+				'<span class="intro-item-label">Build a demo Blueprint</span><span class="intro-item-meta">1–3 min, uses your plan or API credit</span></button>' +
 			list.map(function(item, i) {
 				return '<button type="button" class="intro-item" data-starter="' + i + '">' + kIcon(item.icon) +
 					'<span class="intro-item-label">' + escapeHtml(item.label) + '</span></button>';
@@ -6903,7 +6945,7 @@ window.onAgentEvent = function(type, data) {
 		case 'todos': renderTodos(data); break;
 		case 'mutation_outcomes': addMutationOutcomes(data); break;
 		case 'mutation_reconciliation': addReconciliationNotice(data); break;
-		case 'done': addTerminalSummary(data); break;
+		case 'done': lastRunCompleted = !!data && data.status === 'completed'; addTerminalSummary(data); break;
 		case 'error': addErrorMessage(data); addTerminalSummary(data); break;
 	}
 	// Re-show the waiting indicator during inference gaps — the stretches where
@@ -7271,7 +7313,20 @@ window.onAgentStopped = function(willContinue) {
 	// Hide queue UI when returning to idle
 	updateQueueVisibility([]);
 	onRunFinishedForNudge();
+	if (demoRun) {
+		demoRun = false;
+		// Not openAsset(): when the run stopped before creating it, the run's own
+		// error already says so.
+		if (window.ue && window.ue.kismetai) window.ue.kismetai.openasset(DEMO_BLUEPRINT_PATH);
+	}
 };
+
+function startDemoRun() {
+	if (isAgentRunning) return;
+	inputEl.value = DEMO_PROMPT;
+	handleSendOrStop();
+	demoRun = true;
+}
 
 window.onSessionIdAssigned = function(sessionId) {
 	// Update the active tab's session ID (for new sessions)
@@ -7605,7 +7660,7 @@ window.onInitialState = function(bpPath, serverRunning, hasApiKey, modelDisplay,
 
 	// Login state
 	applyLoginState(hasSession, hasApiKey, email);
-	maybeShowAccountWelcome(hasSession);
+	loadAccountAsked();
 };
 
 // ─── UI Actions ───
@@ -7723,6 +7778,7 @@ function handleSendOrStop() {
 	const text = inputEl.value.trim();
 	if (!text) return;
 	if (runComposerCommand(text)) return;
+	demoRun = false;   // startDemoRun sets it after this call
 
 	// Check for API key before sending
 	if (window.ue && window.ue.kismetai) {
@@ -8324,6 +8380,8 @@ window.onTelemetryConsentResult = function(ok) {
 // Small single-purpose cards at the bottom of the panel. At most one per
 // editor session, and only after an agent run ends (never at launch or mid-run).
 // Priority, first eligible wins:
+//   account — signed out, after the first run that completed. Asked once
+//             (settings.json account_welcome_seen).
 //   email   — signed in, server-confirmed, not opted in or dismissed.
 //             "Not now" lasts for this editor session.
 //   enjoy   — "Enjoying Kismet?" from the 3rd run. Yes → GitHub card,
@@ -8338,7 +8396,8 @@ var NUDGE_DISCORD_MIN_RUNS = 6;
 var NUDGE_SNOOZE_DAYS = 14;
 var NUDGE_SHOW_DELAY_MS = 1500;
 var nudgeShownThisSession = false;
-var nudgeCurrent = null; // 'email' | 'enjoy' | 'feedback' | 'github' | 'discord' | null
+var lastRunCompleted = false;
+var nudgeCurrent = null; // 'account' | 'email' | 'enjoy' | 'feedback' | 'github' | 'discord' | null
 
 function nudgeBridge() {
 	var k = window.ue && window.ue.kismetai;
@@ -8358,6 +8417,7 @@ function nudgeAvailable(value) {
 }
 
 function pickNudge(state) {
+	if (!state.signedIn && !state.accountAsked && lastRunCompleted) return 'account';
 	if (state.signedIn && state.marketingKnown && !state.marketingOptedIn && !state.marketingDismissed) return 'email';
 	if (state.completedRuns >= NUDGE_ENJOY_MIN_RUNS && nudgeAvailable(state.enjoy)) return 'enjoy';
 	if (state.enjoy === 'yes' && nudgeAvailable(state.github)) return 'github';
@@ -8370,7 +8430,8 @@ function onRunFinishedForNudge() {
 	if (!k) return;
 	k.getnudgestate().then(function(raw) {
 		var state;
-		try { state = JSON.parse(raw); } catch (e) { return; }
+		// The macOS web view resolves this as { ReturnValue: json }.
+		try { state = JSON.parse(unwrapBridgeString(raw)); } catch (e) { return; }
 		state.completedRuns = (state.completedRuns || 0) + 1;
 		nudgeSet('completedRuns', String(state.completedRuns));
 		if (nudgeShownThisSession) return;
@@ -8440,7 +8501,14 @@ function showNudge(which) {
 		button('No thanks', '', function() { nudgeSet(key, 'dismissed'); hideNudge(); });
 	}
 
-	if (which === 'email') {
+	if (which === 'account') {
+		markAccountWelcomeSeen();
+		setIcon('heart');
+		title.textContent = 'Create a free Kismet account?';
+		text.textContent = 'It lets you send bug reports from the editor and shares diagnostics that help us fix failures. Everything else works without it.';
+		button('Sign in', 'primary', function() { hideNudge(); requestAccountLogin(); });
+		button('No thanks', '', hideNudge);
+	} else if (which === 'email') {
 		nudgeMarketingReport('shown');
 		setIcon('mail');
 		title.textContent = 'Get Kismet updates by email?';
@@ -8500,7 +8568,7 @@ function hideNudge() {
 
 // × and "Not now": email returns next editor session; other cards snooze.
 function nudgeNotNow() {
-	var key = (nudgeCurrent === 'feedback' || nudgeCurrent === 'thanks') ? null : nudgeCurrent;
+	var key = (nudgeCurrent === 'account' || nudgeCurrent === 'feedback' || nudgeCurrent === 'thanks') ? null : nudgeCurrent;
 	if (key && key !== 'email') {
 		nudgeSet(key, new Date(Date.now() + NUDGE_SNOOZE_DAYS * 86400000).toISOString());
 	}
@@ -8546,6 +8614,17 @@ function openExternalUrl(url) {
 // tab-bar Sign in button are gone; the new-chat screen carries the one standing
 // invitation (see #account-hint), which the user can wave off for this session.
 var accountHintDismissed = false;
+// The account card was shown, which waits for the first completed run. The
+// standing invitation starts after it.
+var accountAsked = false;
+
+function loadAccountAsked() {
+	if (!(window.ue && window.ue.kismetai && window.ue.kismetai.isaccountwelcomeseen)) return;
+	window.ue.kismetai.isaccountwelcomeseen().then(function(seen) {
+		accountAsked = unwrapBridgeBool(seen);
+		updateSessionFooter();
+	});
+}
 
 function updateSessionFooter() {
 	const footer = document.getElementById('session-footer');
@@ -8557,7 +8636,7 @@ function updateSessionFooter() {
 	if (signIn) signIn.style.display = currentHasSession ? 'none' : '';
 	if (signOut) signOut.style.display = currentHasSession ? '' : 'none';
 	const hint = document.getElementById('account-hint');
-	if (hint) hint.classList.toggle('visible', !currentHasSession && !accountHintDismissed && !keyHintProviderId);
+	if (hint) hint.classList.toggle('visible', !currentHasSession && accountAsked && !accountHintDismissed);
 }
 
 function dismissAccountHint() {
@@ -9119,7 +9198,15 @@ function providerTitle(id) {
 // whenever the picker opens, the model changes or the panel regains focus —
 // the API keys window is native, so a key saved there arrives that way.
 var providerStatus = {};
-var keyHintProviderId = '';
+// Until the first answer the empty chat cannot tell whether a model is
+// connected, so it offers nothing to start. Bounded: an answer may never come.
+// Starts true even without window.ue: the editor binds it after this script runs.
+var providersPending = true;
+setTimeout(function() {
+	if (!providersPending) return;
+	providersPending = false;
+	hydrateIntro();
+}, 3000);
 
 function refreshProviderStatus() {
 	if (!window.ue || !window.ue.kismetai || !window.ue.kismetai.getproviders) return;
@@ -9129,7 +9216,9 @@ function refreshProviderStatus() {
 		var next = {};
 		rows.forEach(function(p) { if (p && p.id) next[p.id] = p; });
 		providerStatus = next;
-		updateKeyHint();
+		providersPending = false;
+		hydrateIntro();
+		updateSessionFooter();
 		if (modelPopoverEl.classList.contains('visible')) renderModelList();
 	});
 }
@@ -9154,41 +9243,154 @@ function blockedProviderCheck(id) {
 	return (p && p.check && p.check.status === 'blocked') ? p.check : null;
 }
 
-function updateKeyHint() {
+// ── Connect a model (new-chat screen) ──
+// Shown instead of the starters until the selected model can run, then as one
+// line saying how its connection test went.
+var CONNECT_PLANS = ['openai-codex', 'github-copilot'];
+var CONNECT_PLAN_NAMES = { 'openai-codex': 'ChatGPT', 'github-copilot': 'GitHub Copilot' };
+var CONNECT_KEYS = ['anthropic', 'openai', 'google', 'openrouter'];
+var connectSearchNote = '';  // what the last "Find local models" found
+var connectionTests = {};   // provider id -> last onConnectionTest event
+
+function connectNeeded() {
 	var id = activeProviderId();
-	var check = providerNeedsKey(id) ? null : blockedProviderCheck(id);
-	keyHintProviderId = (providerNeedsKey(id) || check) ? id : '';
-	var hint = document.getElementById('key-hint');
-	var text = document.getElementById('key-hint-text');
-	var link = document.getElementById('key-hint-link');
-	if (text) {
-		text.textContent = check ? check.message
-			: keyHintProviderId ? 'Connect ' + sectionTitle(keyHintProviderId) + ' to start.' : '';
-	}
-	if (link) {
-		link.textContent = !check ? 'Connect'
-			: check.code === 'provider_key_rejected' ? 'Open API keys'
-			: check.code === 'model_unavailable' ? 'Choose a model'
-			: (check.action_url && check.action_label) ? check.action_label
-			: '';
-		link.style.display = link.textContent ? '' : 'none';
-	}
-	if (hint) {
-		hint.classList.toggle('visible', !!keyHintProviderId);
-		hint.classList.toggle('check-blocked', !!check);
-	}
-	updateSessionFooter();
+	return !!providerStatus[id] && !providerConnected(id);
 }
 
-function keyHintAction() {
-	var check = blockedProviderCheck(keyHintProviderId);
-	if (check && check.code === 'model_unavailable') { openModelPopover(); return; }
-	if (check && check.code !== 'provider_key_rejected' && check.action_url) {
-		if (window.ue && window.ue.kismetai && window.ue.kismetai.openinbrowser) window.ue.kismetai.openinbrowser(check.action_url);
-		return;
-	}
-	openApiKeysFor(keyHintProviderId);
+function connectOption(action, provider, name, actionLabel) {
+	return '<button type="button" class="connect-option" data-connect="' + action + '" data-provider="' + escapeHtml(provider) + '">'
+		+ '<span class="connect-option-name">' + escapeHtml(name) + '</span>'
+		+ '<span class="connect-option-action">' + escapeHtml(actionLabel) + '</span></button>';
 }
+
+function connectLink(action, label) {
+	return '<button type="button" class="connect-link" data-connect="' + action + '">' + escapeHtml(label) + '</button>';
+}
+
+function connectGroup(title, options) {
+	return options.length ? '<div class="connect-group"><div class="connect-group-title">' + title + '</div>' + options.join('') + '</div>' : '';
+}
+
+// Fills the card. True while no model is connected, so the starters are hidden.
+function renderConnect(el) {
+	if (!el) return false;
+	var needed = connectNeeded();
+	var html = needed ? connectCardHtml() : connectStatusHtml();
+	el.hidden = !html;
+	if (el.innerHTML !== html) el.innerHTML = html;
+	return needed;
+}
+
+function connectCardHtml() {
+	var ready = Object.keys(providerStatus).filter(function(id) {
+		return providerConnected(id) && modelsWithTools(id).length;
+	}).map(function(id) {
+		var local = providerStatus[id].local;
+		return connectOption('use', id, providerTitle(id), local ? 'Use, free' : 'Use');
+	});
+	var plans = CONNECT_PLANS.filter(function(id) { return providerNeedsKey(id); }).map(function(id) {
+		return connectOption('sign-in', id, CONNECT_PLAN_NAMES[id], 'Sign in');
+	});
+	var keys = CONNECT_KEYS.filter(function(id) { return providerNeedsKey(id); }).map(function(id) {
+		return connectOption('key', id, providerTitle(id), 'Add key');
+	});
+	return '<div class="connect-card">'
+		+ '<h2 class="connect-title">Connect a model</h2>'
+		+ '<p class="connect-text">Kismet works with a model you choose. No Kismet account needed.</p>'
+		+ connectGroup('Use a plan you already pay for', plans)
+		+ connectGroup('Ready to use', ready)
+		+ connectGroup('Pay per use with an API key', keys)
+		+ '<div class="connect-links">' + connectLink('more', 'More providers') + connectLink('refresh', 'Find local models') + '</div>'
+		+ (connectSearchNote ? '<p class="connect-note" role="status">' + escapeHtml(connectSearchNote) + '</p>' : '')
+		+ '<p class="connect-note">After you connect, Kismet runs a tiny test. With an API key it usually costs less than a cent.</p>'
+		+ '</div>';
+}
+
+// The selected model's test, or the free check when that refuses it.
+function connectStatusHtml() {
+	var id = activeProviderId();
+	var test = connectionTests[id];
+	if (test && test.model !== currentModelId()) test = null;
+	var blocked = blockedProviderCheck(id);
+	function line(cls, icon, text, links) {
+		return '<div class="connect-card"><div class="connect-status ' + cls + '">' + kIcon(icon) + '<span>' + escapeHtml(text) + '</span></div>'
+			+ (links ? '<div class="connect-links">' + links + '</div>' : '') + '</div>';
+	}
+	if (test && test.state === 'running') {
+		return line('testing', 'doing', 'Testing ' + sectionTitle(id) + ' with a tiny tool call.');
+	}
+	var problem = blocked || (test && test.status !== 'ok' ? test : null);
+	if (problem) {
+		var links = (problem.action_url && problem.action_label ? connectLink('page', problem.action_label) : '')
+			+ (problem.code === 'provider_key_rejected' ? connectLink('keys', 'Open Settings') : '')
+			+ connectLink('test', 'Test again') + connectLink('model', 'Choose another model') + connectLink('more', 'Connect another provider');
+		return line(blocked || test.status === 'blocked' ? 'blocked' : 'warning', blocked || test.status === 'blocked' ? 'fail' : 'warn', problem.message, links);
+	}
+	return test ? line('ok', 'check', sectionTitle(id) + ' works. ' + (currentModelDisplay || test.model) + ' is ready.') : '';
+}
+
+function connectAction(action, provider) {
+	var k = window.ue && window.ue.kismetai;
+	if (!k) return;
+	var id = activeProviderId();
+	if (action === 'sign-in') k.startprovidersignin(provider);
+	else if (action === 'key') openApiKeysFor(provider);
+	else if (action === 'keys') openApiKeysFor(id);
+	else if (action === 'more') openApiKeysFor('');
+	else if (action === 'use') useProvider(provider, '', function() { if (!connectionTests[provider]) k.testconnection(); });
+	else if (action === 'test') k.testconnection();
+	else if (action === 'model') openModelPopover();
+	else if (action === 'refresh') {
+		k.refreshmodels();
+		connectSearchNote = 'Looking for Ollama and LM Studio on this computer.';
+		hydrateIntro();
+		setTimeout(function() {
+			refreshModelsAndProviders(function() {
+				var found = ['ollama', 'lmstudio'].some(function(id) { return modelsWithTools(id).length; });
+				connectSearchNote = found ? '' : 'No local model that can use tools was found. Start Ollama or LM Studio with one, then look again.';
+			});
+		}, 2500);
+	} else if (action === 'page') {
+		var problem = blockedProviderCheck(id) || connectionTests[id];
+		if (problem && problem.action_url) k.openinbrowser(problem.action_url);
+	}
+}
+
+function modelsWithTools(providerId) {
+	return availableModels.filter(function(m) { return m.provider === providerId && m.tool_calls !== false; });
+}
+
+// Select a connected provider, on modelId or on its first model that has tools.
+function useProvider(providerId, modelId, onDone) {
+	var rows = modelsWithTools(providerId);
+	var row = rows.find(function(m) { return m.model_id === modelId; }) || rows[0];
+	if (!row) return;
+	if (row.plan || row.discovered) switchProvider(providerId, row.model_id, '', onDone);
+	else switchModelByAlias(row.alias, onDone);
+}
+
+function refreshModelsAndProviders(onModels) {
+	if (!window.ue || !window.ue.kismetai) return;
+	window.ue.kismetai.getavailablemodels().then(function(result) {
+		try {
+			var rows = JSON.parse(unwrapBridgeString(result));
+			if (Array.isArray(rows) && rows.length) availableModels = rows;
+		} catch (e) {}
+		if (onModels) onModels();
+		refreshProviderStatus();
+	});
+}
+
+// A connection test started or ended (FKismetAIModule::TestConnection).
+window.onConnectionTest = function(data) {
+	if (!data || !data.provider) return;
+	connectionTests[data.provider] = data;
+	if (data.state === 'done' && !isChatEmpty()) {
+		addStatusMessage(data.status === 'ok' ? sectionTitle(data.provider) + ' passed its connection test.' : data.message);
+	}
+	hydrateIntro();
+	refreshProviderStatus();
+};
 
 // A pre-run provider check answered in the background: refresh the hint.
 window.onProviderCheck = function(data) {
@@ -9312,7 +9514,7 @@ function selectModelRow(row) {
 
 // The editor reports a key saved or removed, or a sign-in finished, in the
 // native window (SKismetAISettingsDialog::OnConnectionChanged).
-window.onProvidersChanged = function(providerId, connected) {
+window.onProvidersChanged = function(providerId, connected, modelId) {
 	if (!window.ue || !window.ue.kismetai) return;
 	window.ue.kismetai.getavailablemodels().then(function(result) {
 		try {
@@ -9324,15 +9526,15 @@ window.onProvidersChanged = function(providerId, connected) {
 			try { (JSON.parse(unwrapBridgeString(r)) || []).forEach(function(p) { if (p && p.id) next[p.id] = p; }); } catch (e) {}
 			var hadUsable = providerConnected(activeProviderId());
 			providerStatus = next;
-			updateKeyHint();
+			hydrateIntro();
+			updateSessionFooter();
 			if (modelPopoverEl.classList.contains('visible')) renderModelList();
-			if (!connected) return;
-			var first = availableModels.find(function(m) { return m.provider === providerId; });
-			// Nothing usable was selected: start on what was just connected.
-			if (first && !hadUsable && !providerConnected(activeProviderId())) {
-				if (first.plan || first.discovered) switchProvider(providerId, first.model_id, '');
-				else switchModelByAlias(first.alias);
-			} else {
+			if (!connected) { delete connectionTests[providerId]; hydrateIntro(); return; }
+			// Nothing usable was selected: start on what was just connected, with
+			// the model the editor is testing.
+			if (!hadUsable && !providerConnected(activeProviderId())) {
+				useProvider(providerId, modelId);
+			} else if (!isChatEmpty()) {
 				addStatusMessage(sectionTitle(providerId) + ' connected. Its models are in the model menu.');
 			}
 		});
@@ -9390,7 +9592,7 @@ function bindModelListEvents() {
 	});
 }
 
-function switchModelByAlias(alias) {
+function switchModelByAlias(alias, onDone) {
 	waitForBridge().then(function() {
 		window.ue.kismetai.setmodel(alias).then(function(result) {
 			var resolvedId = unwrapBridgeString(result);
@@ -9400,6 +9602,7 @@ function switchModelByAlias(alias) {
 				setCurrentModel(resolvedId, found);
 				rememberRecentModel(resolvedId);
 				refreshProviderStatus();
+				if (onDone) onDone();
 				// Effort adjustments per model capability:
 				// (a) downgrade xhigh/max → high when target model doesn't support extended levels
 				// (b) auto-apply the model's recommended_effort when user hasn't already picked an extended level
@@ -9451,7 +9654,7 @@ function listProviders() {
 	});
 }
 
-function switchProvider(id, model, baseUrl) {
+function switchProvider(id, model, baseUrl, onDone) {
 	if (!id) { listProviders(); return; }
 	if (model && model.indexOf('://') !== -1) {
 		addStatusMessage('"' + model + '" is a server address, not a model name. Use /provider ' + id
@@ -9475,6 +9678,7 @@ function switchProvider(id, model, baseUrl) {
 			updateWelcome();
 			updateModelPill();
 			refreshProviderStatus();
+			if (onDone) onDone();
 			if (!isChatEmpty()) addStatusMessage('Model switched to ' + currentModelDisplay + ' on ' + sectionTitle(id));
 		});
 	});
@@ -10822,6 +11026,8 @@ function handleNewSession() {
 // New-chat screen: starters fill the composer, recent chats open in a tab.
 // Delegated, because a tab's chat DOM is restored from cached HTML.
 chatEl.addEventListener('click', function(e) {
+	var connect = e.target.closest ? e.target.closest('[data-connect]') : null;
+	if (connect) { e.stopPropagation(); connectAction(connect.dataset.connect, connect.dataset.provider || ''); return; }
 	var item = e.target.closest ? e.target.closest('.intro-item') : null;
 	if (!item) return;
 	if (item.dataset.sessionId) {
@@ -10829,6 +11035,7 @@ chatEl.addEventListener('click', function(e) {
 		openSessionInTab(item.dataset.sessionId, label ? label.textContent : '');
 		return;
 	}
+	if (item.dataset.demo) { startDemoRun(); return; }
 	var list = activeBlueprintPath ? INTRO_STARTERS_BLUEPRINT : INTRO_STARTERS_PROJECT;
 	var starter = list[Number(item.dataset.starter)];
 	if (!starter) return;
@@ -10984,17 +11191,7 @@ function requestAccountLogin() {
  if (currentHasSession) { addStatusMessage('Signed in as ' + currentEmail + '. Use /logout to sign out.'); return; }
  applyLoginState(currentHasSession, true, currentEmail);
 }
-function continueWithoutAccount() { markAccountWelcomeSeen(); accountLoginRequested = false; applyLoginState(currentHasSession,true,currentEmail); }
-// First-run account welcome: recommend signing in once, the first time the panel
-// opens without a session. Never a wall: "Continue without an account" (or a
-// completed sign-in) records the answer in settings.json and it is not shown again.
-// The tab-bar "Sign in" button and the footer link stay available afterwards.
-function maybeShowAccountWelcome(hasSession) {
- if (hasSession || !(window.ue && window.ue.kismetai && window.ue.kismetai.isaccountwelcomeseen)) return;
- window.ue.kismetai.isaccountwelcomeseen().then(function(seen) {
-  if (!unwrapBridgeBool(seen) && !currentHasSession) requestAccountLogin();
- });
-}
+function continueWithoutAccount() { accountLoginRequested = false; applyLoginState(currentHasSession,true,currentEmail); }
 function markAccountWelcomeSeen() {
  if (window.ue && window.ue.kismetai && window.ue.kismetai.markaccountwelcomeseen) window.ue.kismetai.markaccountwelcomeseen();
 }

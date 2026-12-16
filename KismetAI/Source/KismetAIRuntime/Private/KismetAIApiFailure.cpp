@@ -112,7 +112,7 @@ namespace KismetAIApiFailure
 				TEXT("insufficient_credits"), TEXT("insufficient_balance"), TEXT("payment_required"),
 				TEXT("billing_hard_limit_reached")})
 			|| AnyOf(Message, {TEXT("credit balance"), TEXT("insufficient credits"), TEXT("insufficient balance"),
-				TEXT("exceeded your current quota")}))
+				TEXT("exceeded your current quota"), TEXT("no credits"), TEXT("out of credits")}))
 		{
 			return TEXT("insufficient_credits");
 		}
@@ -120,7 +120,9 @@ namespace KismetAIApiFailure
 		{
 			return TEXT("permission_denied");
 		}
-		if (Type.Contains(TEXT("auth")) || Type.Contains(TEXT("api_key")))
+		// Google refuses a bad key with HTTP 400 INVALID_ARGUMENT, so only the words tell.
+		if (Type.Contains(TEXT("auth")) || Type.Contains(TEXT("api_key"))
+			|| AnyOf(Message, {TEXT("api key not valid"), TEXT("pass a valid api key")}))
 		{
 			return TEXT("authentication_failed");
 		}

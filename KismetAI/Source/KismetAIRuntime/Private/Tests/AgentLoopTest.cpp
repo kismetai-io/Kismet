@@ -281,6 +281,38 @@ bool FLoop_R3b_RepeatedFailedEditShortCircuits::RunTest(const FString& Parameter
 	return true;
 }
 
+// An edit refused as stale may be resent with the current revision, even though
+// the asset was already observed at that revision when the stale edit was refused.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoop_R3b_StaleRevisionRetry, "KismetAI.AgentLoop.R3b_StaleRevisionMayRetryWithFreshOne", LoopTestFlags)
+bool FLoop_R3b_StaleRevisionRetry::RunTest(const FString& Parameters)
+{
+	const TSharedPtr<FJsonObject> Stale = InsertArgs(TEXT("/Game/A"), TEXT("Make Rotator"));
+	Stale->SetStringField(TEXT("expected_revision"), TEXT("r1"));
+	const TSharedPtr<FJsonObject> Fresh = InsertArgs(TEXT("/Game/A"), TEXT("Make Rotator"));
+	Fresh->SetStringField(TEXT("expected_revision"), TEXT("r2"));
+
+	FScriptedModelClient Model({
+		MakeResponse({ MakeToolUseBlock(TEXT("t1"), TEXT("read_blueprint"), BlueprintArgs(TEXT("/Game/A"))) }, TEXT("tool_use")),
+		MakeResponse({ MakeToolUseBlock(TEXT("t2"), TEXT("insert_node"), Stale) }, TEXT("tool_use")),
+		MakeResponse({ MakeToolUseBlock(TEXT("t3"), TEXT("insert_node"), Fresh) }, TEXT("tool_use")),
+		MakeResponse({ MakeToolUseBlock(TEXT("t4"), TEXT("insert_node"), Stale) }, TEXT("tool_use")),
+		MakeTextTurn(TEXT("done")),
+	});
+	FScriptedToolInvoker Tools;
+	const TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+	Data->SetStringField(TEXT("asset_revision"), TEXT("r2"));
+	Data->SetStringField(TEXT("asset_revision_path"), TEXT("/Game/A"));
+	Tools.SetTypedResult(TEXT("read_blueprint"), FToolExecutionResult::Success(Data));
+	Tools.SetTypedResult(TEXT("insert_node"), FToolExecutionResult::NotStartedError(409, TEXT("ASSET_REVISION_CONFLICT"), TEXT("Not applied.")));
+
+	FKismetAIAgent Agent(Tools, Model, MakeTestConfig());
+	Agent.RunTask(TEXT("insert a node"), FOnAgentStep());
+
+	TestEqual(TEXT("the fresh revision ran; the stale one did not run twice"), Tools.CountCalls(TEXT("insert_node")), 2);
+	TestEqual(TEXT("resending the stale edit still ends the run"), Model.NumCalls(), 4);
+	return true;
+}
+
 // A successful mutation on another resource does not repair this failed edit.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoop_R3b_SuccessClearsFailedSet, "KismetAI.AgentLoop.R3b_SuccessClearsFailedSet", LoopTestFlags)
 bool FLoop_R3b_SuccessClearsFailedSet::RunTest(const FString& Parameters)

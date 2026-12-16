@@ -596,6 +596,32 @@ TSharedRef<SWidget> SKismetAISettingsDialog::BuildConnectedCard(const FKismetAIP
 				[
 					MakeSubdued(Status)
 				]
+				// What the connection test found, when it was not a plain success.
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(0.f, 2.f, 0.f, 0.f)
+				[
+					SNew(STextBlock)
+					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 9))
+					.AutoWrapText(true)
+					.ColorAndOpacity_Lambda([Id]()
+					{
+						const FKismetAIModule::FConnectionTest* Test = FKismetAIModule::Get().FindConnectionTest(Id);
+						return Test && !Test->bRunning && Test->Result.Blocks() ? ErrorColor() : FSlateColor::UseSubduedForeground();
+					})
+					.Text_Lambda([Id]()
+					{
+						const FKismetAIModule::FConnectionTest* Test = FKismetAIModule::Get().FindConnectionTest(Id);
+						if (!Test) return FText::GetEmpty();
+						return FText::FromString(Test->bRunning
+							? FString::Printf(TEXT("Testing %s with a tiny tool call."), *Test->Model) : Test->Result.Message);
+					})
+					.Visibility_Lambda([Id]()
+					{
+						const FKismetAIModule::FConnectionTest* Test = FKismetAIModule::Get().FindConnectionTest(Id);
+						return Test && (Test->bRunning || !Test->Result.Message.IsEmpty()) ? EVisibility::Visible : EVisibility::Collapsed;
+					})
+				]
 			]
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
@@ -603,9 +629,21 @@ TSharedRef<SWidget> SKismetAISettingsDialog::BuildConnectedCard(const FKismetAIP
 			.Padding(8.f, 0.f)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(TEXT("Ready")))
 				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 9))
-				.ColorAndOpacity(FStyleColors::AccentGreen)
+				.Text_Lambda([Id]()
+				{
+					const FKismetAIModule::FConnectionTest* Test = FKismetAIModule::Get().FindConnectionTest(Id);
+					return FText::FromString(!Test ? TEXT("Connected") : Test->bRunning ? TEXT("Testing")
+						: Test->Result.Blocks() ? TEXT("Not working")
+						: Test->Result.Status == EKismetAIProviderCheckStatus::Ok ? TEXT("Ready") : TEXT("Not confirmed"));
+				})
+				.ColorAndOpacity_Lambda([Id]() -> FSlateColor
+				{
+					const FKismetAIModule::FConnectionTest* Test = FKismetAIModule::Get().FindConnectionTest(Id);
+					if (Test && !Test->bRunning && Test->Result.Blocks()) return ErrorColor();
+					if (Test && (Test->bRunning || Test->Result.Status != EKismetAIProviderCheckStatus::Ok)) return FSlateColor::UseSubduedForeground();
+					return FStyleColors::AccentGreen;
+				})
 			]
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
@@ -877,6 +915,14 @@ TSharedRef<SWidget> SKismetAISettingsDialog::BuildConnectControls(const FVendor&
 			.AutoHeight()
 			[
 				BuildKeyField(Profile, Hint)
+			];
+		Box->AddSlot()
+			.AutoHeight()
+			.Padding(0.f, 4.f, 0.f, 0.f)
+			[
+				MakeSubdued(Profile.bPlan
+					? TEXT("Saving runs a tiny test. It counts against your plan.")
+					: TEXT("Saving runs a tiny test. It usually costs less than a cent."))
 			];
 
 		if (!Profile.KeyUrl.IsEmpty())
@@ -1372,6 +1418,18 @@ void SKismetAISettingsDialog::FocusProvider(const FString& ProviderId)
 		}
 		return false;
 	}));
+}
+
+void SKismetAISettingsDialog::OpenAndSignIn(const FString& ProviderId)
+{
+	OpenAsWindow(ProviderId);
+	const FKismetAIProviderProfile* Profile = FKismetAIProviderRegistry::Get().Find(ProviderId);
+	const TSharedPtr<SKismetAISettingsDialog> Dialog = OpenDialog.Pin();
+	if (Dialog.IsValid() && Profile && Profile->SignIn != EKismetAISignInFlow::None
+		&& !IsSignedIn(*Profile) && !KismetAISignIn::IsInProgress(ProviderId))
+	{
+		Dialog->BeginSignIn(ProviderId);
+	}
 }
 
 void SKismetAISettingsDialog::CloseHostingWindow()

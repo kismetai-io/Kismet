@@ -78,6 +78,16 @@ bool FProviderCheck_HttpStatuses::RunTest(const FString& Parameters)
 		Fetcher.On(Url, 403, TEXT("{}"));
 		TestEqual(TEXT("403 is a rejected key too"), Check(TEXT("openai"), TEXT("gpt-6.1-sol"), Fetcher).Code(), FString(TEXT("provider_key_rejected")));
 	}
+	for (const bool bBadKey : { true, false })
+	{
+		// Google answers 400 for a bad key and for any other bad request.
+		FFixtureHttpFetcher Fetcher;
+		Fetcher.On(TEXT("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"), 400, bBadKey
+			? TEXT(R"({"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}})")
+			: TEXT(R"({"error":{"code":400,"message":"Bad page size.","status":"INVALID_ARGUMENT"}})"));
+		const FKismetAIProviderCheckResult R = Check(TEXT("google"), TEXT("gemini-4-carbon"), Fetcher);
+		TestEqual(TEXT("only a 400 naming the key is a rejected key"), R.Status == EKismetAIProviderCheckStatus::KeyRejected, bBadKey);
+	}
 	{
 		FFixtureHttpFetcher Fetcher;
 		Fetcher.On(Url, 402, TEXT("{}"));
