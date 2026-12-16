@@ -18,7 +18,7 @@ namespace KismetAIConnectionTestTest
 	using EStatus = EKismetAIProviderCheckStatus;
 	constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 
-	FKismetAIAgentConfig Config(const TCHAR* ProviderId = TEXT("openai"), const TCHAR* Model = TEXT("gpt-6.1-sol"))
+	FKismetAIAgentConfig ConnectionTestConfig(const TCHAR* ProviderId = TEXT("openai"), const TCHAR* Model = TEXT("gpt-6.1-sol"))
 	{
 		FKismetAIAgentConfig Out;
 		Out.ProviderId = ProviderId;
@@ -42,7 +42,7 @@ namespace KismetAIConnectionTestTest
 
 	FKismetAIProviderCheckResult RunWith(FScriptedModelClient& Client, bool bTimedOut = false)
 	{
-		return KismetAIConnectionTest::Run(Config(), Client, [bTimedOut]() { return bTimedOut; });
+		return KismetAIConnectionTest::Run(ConnectionTestConfig(), Client, [bTimedOut]() { return bTimedOut; });
 	}
 
 	FKismetAIProviderCheckResult FirstFails(const FModelCallOutcome& Outcome)
@@ -139,7 +139,7 @@ bool FConnectionTest_Failures::RunTest(const FString& Parameters)
 	}
 	{
 		FScriptedModelClient Client({ MakeTextTurn(TEXT("never sent")) });
-		FKismetAIAgentConfig NoKey = Config();
+		FKismetAIAgentConfig NoKey = ConnectionTestConfig();
 		KismetAIProviders::SetApiKey(NoKey, TEXT("openai"), FString());
 		if (!KismetAIProviders::HasUsableKey(NoKey, KismetAIProviders::ResolveProfile(NoKey)))
 		{
@@ -172,7 +172,7 @@ bool FConnectionTest_NewerAnswerWins::RunTest(const FString& Parameters)
 	};
 	const TSharedRef<FStoringFetcher> Fetcher = MakeShared<FStoringFetcher>();
 	FKismetAIProviderCheckCache Cache(Fetcher);
-	const FKismetAIAgentConfig C = Config();
+	const FKismetAIAgentConfig C = ConnectionTestConfig();
 	const FKismetAIProviderProfile& Profile = KismetAIProviders::ResolveProfile(C);
 	Fetcher->During = [&]()
 	{
