@@ -75,14 +75,40 @@ public:
 	// tell a failed call from a successful one (Chat Completions has no flag).
 	static const TCHAR* ToolErrorPrefix;
 
+	// Gemini 3 and later return a thought signature on the first tool call of
+	// each step, in tool_calls[].extra_content.google.thought_signature, and
+	// answer 400 when the next request leaves it out. OpenRouter carries the
+	// same evidence as reasoning_details of type reasoning.encrypted. Both are
+	// kept in a provider-metadata part tagged with the profile and wire model
+	// that issued them, and sent back only to that profile and model.
+	static const TCHAR* ReplayKind;
+
+	// Google's documented value for a function call it did not issue (history
+	// from another model, or saved before signatures were kept). It skips the
+	// signature check for that call.
+	static const TCHAR* SkipSignatureValue;
+
+	// True when requests go to Google's OpenAI-compatible endpoint, which
+	// rejects a tool call in the current step without a signature.
+	bool RequiresGeminiSignatures(const FKismetAIAgentConfig& Config) const;
+
 private:
 	// Translate one canonical message into zero or more Chat Completions
-	// messages appended to OutMessages.
+	// messages appended to OutMessages. Replay is the issuer's replay payload
+	// for this message (null when none matches this request's profile and
+	// model); bGeminiSignatures adds the skip value to an unsigned first call.
 	static void TranslateMessage(
 		const TSharedPtr<FJsonObject>& CanonicalMsg,
-		TArray<TSharedPtr<FJsonValue>>& OutMessages);
+		TArray<TSharedPtr<FJsonValue>>& OutMessages,
+		const TSharedPtr<FJsonObject>& Replay = nullptr,
+		bool bGeminiSignatures = false);
 
 	FKismetAIProviderProfile Profile;
+
+	// The wire model of the last request this provider built. A model client
+	// builds the request and then creates the stream state for that same call,
+	// so the state can tag what it captures with the model that issued it.
+	mutable FString LastWireModel;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -108,6 +134,13 @@ class FOpenAIChatStreamState : public ILLMStreamState
 public:
 	FOpenAIChatStreamState() = default;
 
+	// Issuer and IssuerModel tag the replay payload this state captures (see
+	// FOpenAIChatProvider::ReplayKind).
+	FOpenAIChatStreamState(const FString& InIssuer, const FString& InIssuerModel)
+		: Issuer(InIssuer), IssuerModel(InIssuerModel)
+	{
+	}
+
 	virtual bool ProcessEvent(
 		const FString& EventType,
 		const TSharedPtr<FJsonObject>& Data,
@@ -124,6 +157,8 @@ private:
 		FString Id;
 		FString Name;
 		FString Arguments;
+		// The call's extra_content object, as received (Gemini's thought signature).
+		TSharedPtr<FJsonObject> ExtraContent;
 	};
 
 	void AppendReasoning(const FString& Delta);
@@ -144,6 +179,13 @@ private:
 	// Built by Finalize() (on finish_reason).
 	TArray<TSharedPtr<FJsonValue>> ToolUseBlocks;
 	TArray<TSharedPtr<FJsonValue>> NativeMetadataBlocks;
+	TSharedPtr<FJsonValue> ReplayBlock;   // null when the response carried nothing to replay
+
+	// reasoning_details entries of type reasoning.encrypted, whole and in order.
+	TArray<TSharedPtr<FJsonValue>> EncryptedReasoning;
+
+	FString Issuer;
+	FString IssuerModel;
 
 	FString FinishReason;
 	bool bComplete = false;

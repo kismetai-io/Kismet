@@ -215,6 +215,45 @@ namespace KismetAIOpenAIChat
 		}
 	}
 
+	// The replay payload of an assistant message, if one was issued by this
+	// profile and wire model. Anything issued elsewhere is never sent.
+	TSharedPtr<FJsonObject> FindReplay(const FAgentMessage& Message, const FString& Issuer, const FString& WireModel)
+	{
+		for (const FAgentContentPart& Part : Message.Parts)
+		{
+			if (Part.Type != EAgentPartType::ProviderMetadata || !Part.RawJson.IsValid())
+			{
+				continue;
+			}
+			const TSharedPtr<FJsonObject>* PayloadPtr = nullptr;
+			FString Kind;
+			FString PartIssuer;
+			FString PartModel;
+			if (!Part.RawJson->TryGetObjectField(TEXT("payload"), PayloadPtr) || !PayloadPtr || !PayloadPtr->IsValid()
+				|| !(*PayloadPtr)->TryGetStringField(TEXT("kind"), Kind) || Kind != FOpenAIChatProvider::ReplayKind)
+			{
+				continue;
+			}
+			(*PayloadPtr)->TryGetStringField(TEXT("issuer"), PartIssuer);
+			(*PayloadPtr)->TryGetStringField(TEXT("model"), PartModel);
+			if (PartIssuer == Issuer && PartModel == WireModel)
+			{
+				return *PayloadPtr;
+			}
+		}
+		return nullptr;
+	}
+
+	// extra_content.google.thought_signature, if present and non-empty.
+	bool HasThoughtSignature(const TSharedPtr<FJsonObject>& ExtraContent)
+	{
+		const TSharedPtr<FJsonObject>* Google = nullptr;
+		FString Signature;
+		return ExtraContent.IsValid()
+			&& ExtraContent->TryGetObjectField(TEXT("google"), Google) && Google && Google->IsValid()
+			&& (*Google)->TryGetStringField(TEXT("thought_signature"), Signature) && !Signature.IsEmpty();
+	}
+
 	TSharedPtr<FJsonValue> MakeMessage(const FString& Role, const FString& Content)
 	{
 		TSharedPtr<FJsonObject> Msg = MakeShared<FJsonObject>();
@@ -229,6 +268,8 @@ namespace KismetAIOpenAIChat
 // ─────────────────────────────────────────────────────────────────────────────
 
 const TCHAR* FOpenAIChatProvider::ToolErrorPrefix = TEXT("[tool error] ");
+const TCHAR* FOpenAIChatProvider::ReplayKind = TEXT("openai_chat_replay");
+const TCHAR* FOpenAIChatProvider::SkipSignatureValue = TEXT("skip_thought_signature_validator");
 
 FOpenAIChatProvider::FOpenAIChatProvider(const FKismetAIProviderProfile& InProfile)
 	: Profile(InProfile)
@@ -276,7 +317,14 @@ TArray<FString> FOpenAIChatProvider::GetExtraCurlHeaders(
 
 TSharedPtr<ILLMStreamState> FOpenAIChatProvider::CreateStreamState() const
 {
-	return MakeShared<FOpenAIChatStreamState>();
+	return MakeShared<FOpenAIChatStreamState>(Profile.Id, LastWireModel);
+}
+
+bool FOpenAIChatProvider::RequiresGeminiSignatures(const FKismetAIAgentConfig& Config) const
+{
+	// The google profile, or a custom profile pointed at the same endpoint.
+	return Profile.Id == TEXT("google")
+		|| KismetAIProviders::GetBaseUrl(Config, Profile).Contains(TEXT("generativelanguage.googleapis.com"));
 }
 
 TSharedPtr<FJsonObject> FOpenAIChatProvider::BuildRequestBody(
@@ -298,10 +346,11 @@ TSharedPtr<FJsonObject> FOpenAIChatProvider::BuildRequestBodyWithCaps(
 	const FKismetAIModelCapabilities& Caps,
 	FLLMRequestShape& OutShape) const
 {
-	const TArray<TSharedPtr<FJsonValue>> Messages = KismetAIProviderCodec::EncodeMessages(CanonicalMessages);
 	TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
 
-	Body->SetStringField(TEXT("model"), KismetAIProviders::WireModelId(Config, Profile));
+	const FString WireModel = KismetAIProviders::WireModelId(Config, Profile);
+	LastWireModel = WireModel;
+	Body->SetStringField(TEXT("model"), WireModel);
 	Body->SetBoolField(TEXT("stream"), true);
 	{
 		TSharedPtr<FJsonObject> StreamOptions = MakeShared<FJsonObject>();
@@ -389,16 +438,26 @@ TSharedPtr<FJsonObject> FOpenAIChatProvider::BuildRequestBodyWithCaps(
 	{
 		ChatMessages.Add(KismetAIOpenAIChat::MakeMessage(TEXT("system"), SystemPrompt));
 	}
-	for (const TSharedPtr<FJsonValue>& MsgValue : Messages)
+	// Provider metadata never reaches the wire as content (EncodeMessages
+	// strips it). The replay payload this profile and model issued is read
+	// first and applied to the same message's tool calls.
+	const bool bGeminiSignatures = RequiresGeminiSignatures(Config);
+	for (const FAgentMessage& Canonical : CanonicalMessages)
 	{
-		const TSharedPtr<FJsonObject>* MsgPtr = nullptr;
-		if (!MsgValue.IsValid() || !MsgValue->TryGetObject(MsgPtr) || !MsgPtr)
+		const TSharedPtr<FJsonObject> Replay = Canonical.Role == EAgentRole::Assistant
+			? KismetAIOpenAIChat::FindReplay(Canonical, Profile.Id, WireModel)
+			: nullptr;
+		for (const TSharedPtr<FJsonValue>& MsgValue : KismetAIProviderCodec::EncodeMessages({ Canonical }))
 		{
-			KISMETAI_LOG(LogKismetAIOpenAIChat, Warning,
-				TEXT("FOpenAIChatProvider::BuildRequestBody: skipping non-object message value"));
-			continue;
+			const TSharedPtr<FJsonObject>* MsgPtr = nullptr;
+			if (!MsgValue.IsValid() || !MsgValue->TryGetObject(MsgPtr) || !MsgPtr)
+			{
+				KISMETAI_LOG(LogKismetAIOpenAIChat, Warning,
+					TEXT("FOpenAIChatProvider::BuildRequestBody: skipping non-object message value"));
+				continue;
+			}
+			TranslateMessage(*MsgPtr, ChatMessages, Replay, bGeminiSignatures);
 		}
-		TranslateMessage(*MsgPtr, ChatMessages);
 	}
 	// Claude through OpenRouter caches only at explicit cache_control
 	// breakpoints, as on Anthropic's own API (Eden chatCompletionsProtocol.h).
@@ -418,7 +477,9 @@ bool FOpenAIChatProvider::UsesAnthropicCacheMarkers(const FString& WireModel)
 
 void FOpenAIChatProvider::TranslateMessage(
 	const TSharedPtr<FJsonObject>& CanonicalMsg,
-	TArray<TSharedPtr<FJsonValue>>& OutMessages)
+	TArray<TSharedPtr<FJsonValue>>& OutMessages,
+	const TSharedPtr<FJsonObject>& Replay,
+	bool bGeminiSignatures)
 {
 	using namespace KismetAIOpenAIChat;
 
@@ -596,6 +657,16 @@ void FOpenAIChatProvider::TranslateMessage(
 				Call->SetStringField(TEXT("id"), Id);
 				Call->SetStringField(TEXT("type"), TEXT("function"));
 				Call->SetObjectField(TEXT("function"), Function);
+				// The issuer's extra_content for this call, unchanged.
+				const TSharedPtr<FJsonObject>* ReplayCalls = nullptr;
+				const TSharedPtr<FJsonObject>* CallReplay = nullptr;
+				const TSharedPtr<FJsonObject>* Extra = nullptr;
+				if (Replay.IsValid() && Replay->TryGetObjectField(TEXT("tool_calls"), ReplayCalls) && ReplayCalls
+					&& (*ReplayCalls)->TryGetObjectField(Id, CallReplay) && CallReplay
+					&& (*CallReplay)->TryGetObjectField(TEXT("extra_content"), Extra) && Extra && Extra->IsValid())
+				{
+					Call->SetObjectField(TEXT("extra_content"), KismetAIProviderCodec::CopyWithout(*Extra, {}));
+				}
 				ToolCalls.Add(MakeShared<FJsonValueObject>(Call));
 			}
 			// thinking / redacted_thinking: dropped. Chat Completions has no way
@@ -605,6 +676,23 @@ void FOpenAIChatProvider::TranslateMessage(
 		if (Texts.Num() == 0 && ToolCalls.Num() == 0)
 		{
 			return;  // nothing replayable (e.g. a thinking-only turn)
+		}
+
+		// Gemini checks the first call of every step in the current turn. A call
+		// with no signature of its own (another model's, or saved before they
+		// were kept) gets Google's documented skip value instead of a 400.
+		if (bGeminiSignatures && ToolCalls.Num() > 0)
+		{
+			const TSharedPtr<FJsonObject> First = ToolCalls[0]->AsObject();
+			const TSharedPtr<FJsonObject>* Existing = nullptr;
+			if (!First->TryGetObjectField(TEXT("extra_content"), Existing) || !HasThoughtSignature(*Existing))
+			{
+				TSharedPtr<FJsonObject> Google = MakeShared<FJsonObject>();
+				Google->SetStringField(TEXT("thought_signature"), SkipSignatureValue);
+				TSharedPtr<FJsonObject> Extra = MakeShared<FJsonObject>();
+				Extra->SetObjectField(TEXT("google"), Google);
+				First->SetObjectField(TEXT("extra_content"), Extra);
+			}
 		}
 
 		TSharedPtr<FJsonObject> AssistantMsg = MakeShared<FJsonObject>();
@@ -620,6 +708,12 @@ void FOpenAIChatProvider::TranslateMessage(
 		if (ToolCalls.Num() > 0)
 		{
 			AssistantMsg->SetArrayField(TEXT("tool_calls"), ToolCalls);
+		}
+		// OpenRouter: the encrypted reasoning it returned, unchanged.
+		const TArray<TSharedPtr<FJsonValue>>* Details = nullptr;
+		if (Replay.IsValid() && Replay->TryGetArrayField(TEXT("reasoning_details"), Details) && Details && Details->Num() > 0)
+		{
+			AssistantMsg->SetArrayField(TEXT("reasoning_details"), *Details);
 		}
 		OutMessages.Add(MakeShared<FJsonValueObject>(AssistantMsg));
 		return;
@@ -833,6 +927,23 @@ bool FOpenAIChatStreamState::ProcessEvent(
 		{
 			Delta->TryGetStringField(TEXT("reasoning"), Reasoning);
 		}
+
+		// OpenRouter's encrypted reasoning (Gemini's signature there) arrives
+		// whole in one entry; text and summary entries are not replayed.
+		const TArray<TSharedPtr<FJsonValue>>* Details = nullptr;
+		if (Delta->TryGetArrayField(TEXT("reasoning_details"), Details) && Details)
+		{
+			for (const TSharedPtr<FJsonValue>& Detail : *Details)
+			{
+				const TSharedPtr<FJsonObject>* DetailPtr = nullptr;
+				FString DetailType;
+				if (Detail.IsValid() && Detail->TryGetObject(DetailPtr) && DetailPtr && DetailPtr->IsValid()
+					&& (*DetailPtr)->TryGetStringField(TEXT("type"), DetailType) && DetailType == TEXT("reasoning.encrypted"))
+				{
+					EncryptedReasoning.Add(MakeShared<FJsonValueObject>(KismetAIProviderCodec::CopyWithout(*DetailPtr, {})));
+				}
+			}
+		}
 		if (!Reasoning.IsEmpty())
 		{
 			AppendReasoning(Reasoning);
@@ -897,8 +1008,9 @@ void FOpenAIChatStreamState::AccumulateToolCalls(const TArray<TSharedPtr<FJsonVa
 			continue;
 		}
 		const TSharedPtr<FJsonObject>& Call = *CallPtr;
+		// extra_content is kept with its call for replay, not in the generic copy.
 		const TSharedPtr<FJsonObject> Metadata = KismetAIProviderCodec::CopyWithout(Call,
-			{ TEXT("index"), TEXT("id"), TEXT("type"), TEXT("function") });
+			{ TEXT("index"), TEXT("id"), TEXT("type"), TEXT("function"), TEXT("extra_content") });
 		const TSharedPtr<FJsonObject>* NativeFunction = nullptr;
 		if (Call->TryGetObjectField(TEXT("function"), NativeFunction))
 		{
@@ -943,6 +1055,16 @@ void FOpenAIChatStreamState::AccumulateToolCalls(const TArray<TSharedPtr<FJsonVa
 		if (!Id.IsEmpty() && Acc->Id.IsEmpty())
 		{
 			Acc->Id = Id;
+		}
+
+		// Gemini sends extra_content whole on one fragment of the call. A later
+		// fragment without a signature never replaces one that has it.
+		const TSharedPtr<FJsonObject>* ExtraPtr = nullptr;
+		if (Call->TryGetObjectField(TEXT("extra_content"), ExtraPtr) && ExtraPtr && ExtraPtr->IsValid()
+			&& (!Acc->ExtraContent.IsValid() || KismetAIOpenAIChat::HasThoughtSignature(*ExtraPtr)
+				|| !KismetAIOpenAIChat::HasThoughtSignature(Acc->ExtraContent)))
+		{
+			Acc->ExtraContent = KismetAIProviderCodec::CopyWithout(*ExtraPtr, {});
 		}
 
 		const TSharedPtr<FJsonObject>* FunctionPtr = nullptr;
@@ -991,6 +1113,7 @@ void FOpenAIChatStreamState::Finalize()
 	}
 	bFinalized = true;
 	CloseThinkingSegment();
+	TSharedPtr<FJsonObject> ReplayCalls = MakeShared<FJsonObject>();
 
 	for (const FToolCallAcc& Acc : ToolCalls)
 	{
@@ -1040,6 +1163,32 @@ void FOpenAIChatStreamState::Finalize()
 		Block->SetStringField(TEXT("name"), Acc.Name);
 		Block->SetObjectField(TEXT("input"), Input);
 		ToolUseBlocks.Add(MakeShared<FJsonValueObject>(Block));
+
+		if (Acc.ExtraContent.IsValid() && !Acc.ExtraContent->Values.IsEmpty())
+		{
+			TSharedPtr<FJsonObject> CallReplay = MakeShared<FJsonObject>();
+			CallReplay->SetObjectField(TEXT("extra_content"), Acc.ExtraContent);
+			ReplayCalls->SetObjectField(Id, CallReplay);
+		}
+	}
+
+	// One replay record per response, tagged with who issued it, so a request
+	// to another profile or model never carries it.
+	if (ReplayCalls->Values.Num() > 0 || EncryptedReasoning.Num() > 0)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("kind"), FOpenAIChatProvider::ReplayKind);
+		Payload->SetStringField(TEXT("issuer"), Issuer);
+		Payload->SetStringField(TEXT("model"), IssuerModel);
+		if (ReplayCalls->Values.Num() > 0)
+		{
+			Payload->SetObjectField(TEXT("tool_calls"), ReplayCalls);
+		}
+		if (EncryptedReasoning.Num() > 0)
+		{
+			Payload->SetArrayField(TEXT("reasoning_details"), EncryptedReasoning);
+		}
+		ReplayBlock = KismetAIProviderCodec::Metadata(TEXT("openai_chat"), Payload);
 	}
 }
 
@@ -1152,6 +1301,10 @@ TSharedPtr<FJsonObject> FOpenAIChatStreamState::BuildResponseJson() const
 	if (bFinalized && !bStreamError)
 	{
 		Content.Append(ToolUseBlocks);
+		if (ReplayBlock.IsValid())
+		{
+			Content.Add(ReplayBlock);
+		}
 	}
 	Content.Append(NativeMetadataBlocks);
 	Response->SetArrayField(TEXT("content"), Content);
