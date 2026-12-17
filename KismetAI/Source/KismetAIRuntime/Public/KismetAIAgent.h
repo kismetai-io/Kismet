@@ -297,9 +297,8 @@ struct FKismetAIAgentConfig
 	// dismisses it, we stop offering it. Persisted to settings.json.
 	bool bOnboardingDismissed = false;
 
-	// First-run Kismet account welcome. The panel recommends signing in once,
-	// on the first open without a session; "Continue without an account" or a
-	// completed sign-in sets this so it never re-appears. Persisted to settings.json.
+	// The Kismet account card was shown. The panel offers an account once, after
+	// the first run that completed without a session. Persisted to settings.json.
 	bool bAccountWelcomeSeen = false;
 
 	// Model ids last picked in the panel, most recent first (at most

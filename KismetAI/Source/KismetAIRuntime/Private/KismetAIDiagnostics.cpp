@@ -162,7 +162,7 @@ namespace KismetAIDiagnosticsInternal
 			TEXT("unsupported_session_version"), TEXT("session_journal_missing"), TEXT("session_journal_unreadable"), TEXT("session_journal_already_exists"),
 			TEXT("invalid_settings"), TEXT("provider_unavailable"), TEXT("invalid_run_config"), TEXT("provider_confirmation_required"), TEXT("skill_unavailable"), TEXT("missing_api_key"), TEXT("unknown_model"),
 			// Pre-run provider check (KismetAIProviderCheck::Codes): run_blocked codes.
-			TEXT("provider_key_rejected"), TEXT("provider_no_credit"), TEXT("model_unavailable"), TEXT("local_server_down"), TEXT("provider_rate_limited"),
+			TEXT("provider_key_rejected"), TEXT("provider_no_credit"), TEXT("model_unavailable"), TEXT("local_server_down"), TEXT("provider_rate_limited"), TEXT("model_tools_unsupported"), TEXT("connection_test_failed"),
 			// Update funnel: event types, prompt sources, version-change outcome and source,
 			// and FKismetAIUpdater::FailureCodes().
 			TEXT("update_available_shown"), TEXT("update_accepted"), TEXT("update_dismissed"), TEXT("update_installed"), TEXT("update_failed"), TEXT("plugin_version_changed"),

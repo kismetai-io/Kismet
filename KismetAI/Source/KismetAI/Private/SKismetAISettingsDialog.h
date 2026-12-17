@@ -49,6 +49,10 @@ public:
 	// Parented to the editor's main window when available; non-modal.
 	static void OpenAsWindow(const FString& FocusProviderId = FString());
 
+	// OpenAsWindow, then start that provider's account sign-in unless it is
+	// already signed in or waiting for approval.
+	static void OpenAndSignIn(const FString& ProviderId);
+
 	// Profiles that take a user key or sign-in, in providers.json order. Exposed for tests.
 	static TArray<FString> GetKeyProviderIds();
 

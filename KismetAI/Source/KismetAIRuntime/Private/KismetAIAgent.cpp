@@ -4871,9 +4871,13 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			// Successful mutations advance the turn's progress, but only a changed
 			// relevant observation permits repeating a failed operation. Successful
 			// reads are cached against the state their result actually observed.
+			const bool bRevisionRefused = CallOutcome.Typed.ErrorCode == TEXT("ASSET_REVISION_CONFLICT")
+				|| CallOutcome.Typed.ErrorCode == TEXT("REVISION_REQUIRED");
 			LoopHealth.OnToolResult(ToolCall.Name, ArgsCanon, bShortCircuited, bToolErrored,
-				bToolErrored ? ObservedState : FKismetAILoopHealth::ObservedStateKey(ToolCall.Name, ToolCall.Arguments, ObservedAssetRevisions));
-			if (CallOutcome.Typed.ErrorCode == TEXT("ASSET_REVISION_CONFLICT") || CallOutcome.Typed.ErrorCode == TEXT("REVISION_REQUIRED")) LoopHealth.InvalidateReadObservations();
+				bToolErrored ? ObservedState : FKismetAILoopHealth::ObservedStateKey(ToolCall.Name, ToolCall.Arguments, ObservedAssetRevisions),
+				// The code alone is not proof: only a handler that never started left nothing behind.
+				bRevisionRefused && CallOutcome.Typed.bHandlerNotStarted);
+			if (bRevisionRefused) LoopHealth.InvalidateReadObservations();
 
 			TSharedPtr<FJsonObject> MutationOutcomeJson;
 			if (!bShortCircuited && CallOutcome.Typed.Data.IsValid())

@@ -20,6 +20,7 @@
 #include "KismetAIAgent.h"
 #include "KismetAILLMProvider.h"
 #include "KismetAIProviderProfile.h"
+#include "KismetAIConnectionTest.h"
 #include "KismetAIModelRegistry.h"
 #include "Misc/App.h"
 #include "KismetAIUpdater.h"
@@ -53,6 +54,7 @@
 #include "K2Node_Knot.h"
 #include "Engine/SimpleConstructionScript.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "HAL/PlatformOutputDevices.h"
 #include "Internationalization/Regex.h"
@@ -598,11 +600,21 @@ void FKismetAIModule::StartupModule()
 				// Touches panels only, never a UObject. The id is a providers.json id.
 				if (FModuleManager::Get().IsModuleLoaded(TEXT("KismetAI")))
 				{
-					// A key saved or a sign-in finished: check the selection again.
-					FKismetAIModule::Get().RefreshProviderCheck(/*bForce=*/true);
-					FKismetAIModule::Get().BroadcastJS(FString::Printf(
-						TEXT("window.onProvidersChanged && window.onProvidersChanged('%s', %s)"),
-						*Id.ReplaceCharWithEscapedChar(), bConnected ? TEXT("true") : TEXT("false")));
+					FKismetAIModule& Module = FKismetAIModule::Get();
+					Module.BroadcastJS(FString::Printf(
+						TEXT("window.onProvidersChanged && window.onProvidersChanged('%s', %s, '%s')"),
+						*Id.ReplaceCharWithEscapedChar(), bConnected ? TEXT("true") : TEXT("false"),
+						*FirstModelOf(Id).ReplaceCharWithEscapedChar()));
+					if (bConnected)
+					{
+						// A key saved or a sign-in finished: prove that it can run.
+						Module.TestConnection(Id);
+					}
+					else
+					{
+						Module.ConnectionTests.Remove(Id);
+						Module.RefreshProviderCheck(/*bForce=*/true);
+					}
 				}
 			});
 		});
@@ -1134,6 +1146,7 @@ void FKismetAIModule::ShutdownModule()
 
 	SKismetAISettingsDialog::OnConnectionChanged().Remove(ConnectionChangedHandle);
 	ConnectionChangedHandle.Reset();
+	KismetAIConnectionTest::Shutdown();
 	FTSTicker::RemoveTicker(SignInRefreshHandle);
 	SignInRefreshHandle.Reset();
 	FTSTicker::RemoveTicker(UpdateNotificationHandle);
@@ -1267,6 +1280,69 @@ void FKismetAIModule::RefreshProviderCheck(bool bForce)
 		FKismetAIModule::Get().BroadcastJS(FString::Printf(
 			TEXT("window.onProviderCheck && window.onProviderCheck(%s)"), *CondenseJsonObject(Result.ToJson())));
 	});
+}
+
+FString FKismetAIModule::FirstModelOf(const FString& ProviderId)
+{
+	for (const FKismetAIAgent::FModelAliasInfo& Model : FKismetAIAgent::GetAvailableModels())
+	{
+		if (Model.Provider == ProviderId && Model.bToolCalls) return Model.ModelId;
+	}
+	for (const FKismetAIModelEntry& Entry : FKismetAIModelRegistry::Get().GetPlanRows())
+	{
+		if (Entry.Provider == ProviderId && Entry.Caps.bToolCalls) return Entry.Id;
+	}
+	return FString();
+}
+
+void FKismetAIModule::TestConnection(const FString& ProviderId)
+{
+	check(IsInGameThread());
+	// The test costs the user money: never from automation or unattended runs.
+	if (ProviderCheckForTests || AgentFactoryForTests || GIsAutomationTesting || FApp::IsUnattended())
+	{
+		return;
+	}
+	FKismetAIAgentConfig Config = AgentConfig;
+	const FString SelectedId = KismetAIProviders::ResolveProviderId(Config);
+	const FString Id = ProviderId.IsEmpty() ? SelectedId : ProviderId;
+	if (Id != SelectedId)
+	{
+		const FString Model = FirstModelOf(Id);
+		if (Model.IsEmpty() || !FKismetAIProviderRegistry::Get().Find(Id)) return;
+		Config.ProviderId = Id;
+		Config.Model = Model;
+	}
+
+	const auto Announce = [](const TSharedRef<FJsonObject>& Event)
+	{
+		FKismetAIModule::Get().BroadcastJS(FString::Printf(
+			TEXT("window.onConnectionTest && window.onConnectionTest(%s)"), *CondenseJsonObject(Event)));
+	};
+	const bool bStarted = KismetAIConnectionTest::RunAsync(Config, [Id, Announce](const FKismetAIProviderCheckResult& Result)
+	{
+		// Touches panels only, never a UObject.
+		if (!FModuleManager::Get().IsModuleLoaded(TEXT("KismetAI"))) return;
+		FConnectionTest& Test = FKismetAIModule::Get().ConnectionTests.FindOrAdd(Id);
+		Test.bRunning = false;
+		Test.Model = Result.Model;
+		Test.Result = Result;
+		TSharedRef<FJsonObject> Event = Result.ToJson();
+		Event->SetStringField(TEXT("state"), TEXT("done"));
+		Event->SetStringField(TEXT("status"), Result.Blocks() ? TEXT("blocked")
+			: Result.Status == EKismetAIProviderCheckStatus::Ok ? TEXT("ok") : TEXT("warning"));
+		Announce(Event);
+	});
+	if (!bStarted) return;
+	FConnectionTest& Test = ConnectionTests.FindOrAdd(Id);
+	Test = FConnectionTest();
+	Test.bRunning = true;
+	Test.Model = Config.Model;
+	TSharedRef<FJsonObject> Event = MakeShared<FJsonObject>();
+	Event->SetStringField(TEXT("state"), TEXT("running"));
+	Event->SetStringField(TEXT("provider"), Id);
+	Event->SetStringField(TEXT("model"), Config.Model);
+	Announce(Event);
 }
 
 TOptional<FKismetAIProviderCheckResult> FKismetAIModule::LookupProviderCheck(const FKismetAIAgentConfig& Config)
@@ -13197,6 +13273,13 @@ FToolExecutionResult FKismetAIModule::DoManageComponents(const TSharedPtr<FJsonO
 				ErrorCount++;
 				ResultsArray.Add(MakeShared<FJsonValueObject>(ResultObj));
 				continue;
+			}
+			// The component caches its mesh; a reflection write that skips this fails
+			// an engine ensure the next time anything reads it (the thumbnail does).
+			if (Template->IsA<UStaticMeshComponent>() && Prop->GetFName() == UStaticMeshComponent::GetMemberNameChecked_StaticMesh())
+			{
+				FPropertyChangedEvent ChangedEvent(Prop, EPropertyChangeType::ValueSet);
+				Template->PostEditChangeProperty(ChangedEvent);
 			}
 
 			ResultObj->SetBoolField(TEXT("success"), true);

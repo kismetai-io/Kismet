@@ -52,8 +52,12 @@ public:
 
 	// Record what happened. bShortCircuited means DecideDisposition returned a
 	// Skip, in which case nothing actually ran and no progress was made.
+	// bRevisionRefused: the call was refused only for its expected_revision
+	// (stale or missing). The edit itself was never tried, so the same edit with
+	// another expected_revision may run; the same stale one stays blocked.
 	void OnToolResult(const FString& ToolName, const FString& CanonicalArgs,
-		bool bShortCircuited, bool bErrored, const FString& ObservedState = FString());
+		bool bShortCircuited, bool bErrored, const FString& ObservedState = FString(),
+		bool bRevisionRefused = false);
 
 	// A revision conflict proves prior read answers are stale; allow an exact reread.
 	void InvalidateReadObservations() { SeenReadOnlyCallHashes.Reset(); }
@@ -104,6 +108,9 @@ private:
 	TSet<FString> SeenReadOnlyCallHashes;
 	// R3b: semantic operation plus observed state of mutations that failed.
 	TSet<FString> SeenFailedMutationCallHashes;
+	// R3b: the same key plus expected_revision, for mutations refused only for
+	// that revision.
+	TSet<FString> SeenRevisionRefusedCallHashes;
 	// R4: turns with tool calls but no successful mutation.
 	int32 ConsecutiveReadOnlyTurns = 0;
 	// R6: one-shot.

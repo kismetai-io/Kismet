@@ -232,6 +232,28 @@ bool FLoopHealth_ChangedStateRetries::RunTest(const FString& Parameters)
 	return true;
 }
 
+// A batch of edits planned against one revision: the first applies, the rest are
+// refused as stale. The model rereads and resends them with the new revision.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoopHealth_RevisionRefusal, "KismetAI.LoopHealthTracker.RevisionRefusalAllowsFreshRevision", LoopHealthFlags)
+bool FLoopHealth_RevisionRefusal::RunTest(const FString& Parameters)
+{
+	const FString Tool = TEXT("insert_node");
+	const FString Stale = TEXT("{\"blueprint\":\"/Game/A\",\"node\":\"Make Rotator\",\"expected_revision\":\"r1\"}");
+	const FString Fresh = TEXT("{\"blueprint\":\"/Game/A\",\"node\":\"Make Rotator\",\"expected_revision\":\"r2\"}");
+	const FString State = TEXT("/game/a=r2");
+
+	FKismetAILoopHealth H;
+	H.OnToolResult(Tool, Stale, false, true, State, /*bRevisionRefused=*/true);
+	TestTrue(TEXT("the same stale revision stays blocked"), H.DecideDisposition(Tool, Stale, State) == EToolCallDisposition::SkipRepeatedFailedEdit);
+	TestTrue(TEXT("the same edit with a fresh revision runs"), H.DecideDisposition(Tool, Fresh, State) == EToolCallDisposition::Execute);
+
+	H.OnToolResult(Tool, Fresh, false, true, State);
+	TestTrue(TEXT("an edit that failed on its own merits is blocked whatever its revision"),
+		H.DecideDisposition(Tool, Stale, State) == EToolCallDisposition::SkipRepeatedFailedEdit
+		&& H.DecideDisposition(Tool, Fresh, State) == EToolCallDisposition::SkipRepeatedFailedEdit);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoopHealth_CanonicalState, "KismetAI.LoopHealthTracker.CanonicalStateWinsOverStaleAlias", LoopHealthFlags)
 bool FLoopHealth_CanonicalState::RunTest(const FString& Parameters)
 {

@@ -43,8 +43,15 @@ namespace
 	{
 		R.Status = EKismetAIProviderCheckStatus::KeyRejected;
 		R.HttpStatus = Status;
-		R.Message = FString::Printf(TEXT("%s rejected the API key (HTTP %d). Check the key in Settings, or create a new one."),
-			*Profile.DisplayName, Status);
+		// An error inside a stream arrives with HTTP 200, which explains nothing.
+		const FString Http = Status >= 400 ? FString::Printf(TEXT(" (HTTP %d)"), Status) : FString();
+		if (Profile.KeySlot.IsEmpty() && Profile.SignIn != EKismetAISignInFlow::None)
+		{
+			R.Message = FString::Printf(TEXT("%s rejected the sign-in%s. Sign out in Settings, then sign in again."), *Profile.DisplayName, *Http);
+			return;
+		}
+		R.Message = FString::Printf(TEXT("%s rejected the API key%s. Check the key in Settings, or create a new one."),
+			*Profile.DisplayName, *Http);
 		R.ActionUrl = ActionUrlForKey(Profile);
 		R.ActionLabel = R.ActionUrl.IsEmpty() ? FString() : FString::Printf(TEXT("Open %s keys"), *Profile.Vendor);
 	}
@@ -53,8 +60,9 @@ namespace
 	{
 		R.Status = EKismetAIProviderCheckStatus::NoCredit;
 		R.HttpStatus = Status;
-		R.Message = FString::Printf(TEXT("Your %s account has no credit left. Add credit, then send your message again."),
-			*Profile.DisplayName);
+		R.Message = Profile.bPlan
+			? FString::Printf(TEXT("%s has no usage left right now. Wait for it to reset, or pick another model."), *Profile.DisplayName)
+			: FString::Printf(TEXT("Your %s account has no credit left. Add credit, then send your message again."), *Profile.DisplayName);
 		R.ActionUrl = Profile.BillingUrl.IsEmpty() ? Profile.KeyUrl : Profile.BillingUrl;
 		R.ActionLabel = R.ActionUrl.IsEmpty() ? FString() : FString::Printf(TEXT("Open %s billing"), *Profile.Vendor);
 	}
@@ -126,7 +134,8 @@ bool FKismetAIProviderCheckResult::Blocks() const
 	return Status == EKismetAIProviderCheckStatus::KeyRejected
 		|| Status == EKismetAIProviderCheckStatus::NoCredit
 		|| Status == EKismetAIProviderCheckStatus::ModelNotFound
-		|| Status == EKismetAIProviderCheckStatus::ServerDown;
+		|| Status == EKismetAIProviderCheckStatus::ServerDown
+		|| Status == EKismetAIProviderCheckStatus::ToolsUnsupported;
 }
 
 FString FKismetAIProviderCheckResult::Code() const
@@ -138,6 +147,8 @@ FString FKismetAIProviderCheckResult::Code() const
 	case EKismetAIProviderCheckStatus::ModelNotFound: return TEXT("model_unavailable");
 	case EKismetAIProviderCheckStatus::ServerDown:    return TEXT("local_server_down");
 	case EKismetAIProviderCheckStatus::RateLimited:   return TEXT("provider_rate_limited");
+	case EKismetAIProviderCheckStatus::ToolsUnsupported: return TEXT("model_tools_unsupported");
+	case EKismetAIProviderCheckStatus::TestFailed:    return TEXT("connection_test_failed");
 	default:                                          return FString();
 	}
 }
@@ -174,11 +185,38 @@ namespace KismetAIProviderCheck
 	{
 		static const TArray<FString> All = {
 			TEXT("provider_key_rejected"), TEXT("provider_no_credit"), TEXT("model_unavailable"),
-			TEXT("local_server_down"), TEXT("provider_rate_limited") };
+			TEXT("local_server_down"), TEXT("provider_rate_limited"), TEXT("model_tools_unsupported"),
+			TEXT("connection_test_failed") };
 		return All;
 	}
 
-	EKismetAIProviderCheckStatus ClassifyStatus(int32 HttpStatus, bool bSelfHosted)
+	FKismetAIProviderCheckResult MakeResult(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile,
+		EKismetAIProviderCheckStatus Status, int32 HttpStatus, const FString& Message)
+	{
+		FKismetAIProviderCheckResult R;
+		R.ProviderId = Profile.Id;
+		R.ProviderName = Profile.DisplayName;
+		R.Model = Config.Model;
+		switch (Status)
+		{
+		case EKismetAIProviderCheckStatus::KeyRejected:   SetKeyRejected(R, Profile, HttpStatus); break;
+		case EKismetAIProviderCheckStatus::NoCredit:      SetNoCredit(R, Profile, HttpStatus); break;
+		case EKismetAIProviderCheckStatus::RateLimited:   SetRateLimited(R, Profile); break;
+		case EKismetAIProviderCheckStatus::ServerDown:    SetServerDown(R, Profile, KismetAIProviders::GetBaseUrl(Config, Profile)); break;
+		case EKismetAIProviderCheckStatus::ModelNotFound: SetModelNotFound(R, Profile, KismetAIProviders::WireModelId(Config, Profile), {}); break;
+		case EKismetAIProviderCheckStatus::ToolsUnsupported:
+			R.Message = FString::Printf(TEXT("%s can't use tools on %s, and Kismet needs them to edit Blueprints. Pick another model."),
+				*Config.Model, *Profile.DisplayName);
+			break;
+		default: break;
+		}
+		R.Status = Status;
+		R.HttpStatus = HttpStatus;
+		if (!Message.IsEmpty()) R.Message = Message;
+		return R;
+	}
+
+	EKismetAIProviderCheckStatus ClassifyStatus(int32 HttpStatus, bool bSelfHosted, const FString& Body)
 	{
 		if (HttpStatus <= 0)
 		{
@@ -186,6 +224,8 @@ namespace KismetAIProviderCheck
 		}
 		if (HttpStatus >= 200 && HttpStatus < 300) return EKismetAIProviderCheckStatus::Ok;
 		if (HttpStatus == 401 || HttpStatus == 403) return EKismetAIProviderCheckStatus::KeyRejected;
+		// Google's answer to a bad key.
+		if (HttpStatus == 400 && Body.Contains(TEXT("API_KEY_INVALID"))) return EKismetAIProviderCheckStatus::KeyRejected;
 		if (HttpStatus == 402) return EKismetAIProviderCheckStatus::NoCredit;
 		if (HttpStatus == 429) return EKismetAIProviderCheckStatus::RateLimited;
 		// 404 from a list URL (a proxy without /models), 5xx, anything else:
@@ -293,7 +333,7 @@ namespace KismetAIProviderCheck
 			List.TimeoutSeconds = Timeout;
 			const FKismetAIHttpResponse Response = Fetcher.Send(List);
 			bAnswered = Response.Answered();
-			switch (ClassifyStatus(Response.Status, bSelfHosted))
+			switch (ClassifyStatus(Response.Status, bSelfHosted, Response.Body))
 			{
 			case EKismetAIProviderCheckStatus::ServerDown:  SetServerDown(R, Profile, BaseUrl); return R;
 			case EKismetAIProviderCheckStatus::KeyRejected: SetKeyRejected(R, Profile, Response.Status); return R;
@@ -387,7 +427,8 @@ double FKismetAIProviderCheckCache::TtlFor(EKismetAIProviderCheckStatus Status)
 	switch (Status)
 	{
 	case EKismetAIProviderCheckStatus::Ok:          return OkTtlSeconds;
-	case EKismetAIProviderCheckStatus::RateLimited: return WarningTtlSeconds;
+	case EKismetAIProviderCheckStatus::RateLimited:
+	case EKismetAIProviderCheckStatus::TestFailed:  return WarningTtlSeconds;
 	case EKismetAIProviderCheckStatus::Unchecked:   return UncheckedTtlSeconds;
 	default:                                        return BlockedTtlSeconds;
 	}
@@ -410,7 +451,8 @@ void FKismetAIProviderCheckCache::Store(const FString& Key, const FKismetAIProvi
 	FScopeLock Guard(&Lock);
 	FEntry& Entry = Entries.FindOrAdd(Key);
 	Entry.Result = Result;
-	Entry.ExpiresAt = FPlatformTime::Seconds() + TtlFor(Result.Status);
+	Entry.StoredAt = FPlatformTime::Seconds();
+	Entry.ExpiresAt = Entry.StoredAt + TtlFor(Result.Status);
 }
 
 void FKismetAIProviderCheckCache::Reset()
@@ -423,8 +465,15 @@ FKismetAIProviderCheckResult FKismetAIProviderCheckCache::CheckNow(const FKismet
 {
 	const FKismetAIProviderProfile Profile = KismetAIProviders::ResolveProfile(Config);
 	const FString Key = KismetAIProviderCheck::CacheKey(Config, Profile);
+	const double StartedAt = FPlatformTime::Seconds();
 	const FKismetAIProviderCheckResult Result = KismetAIProviderCheck::Run(Config, Profile, *Fetcher);
-	Store(Key, Result);
+	bool bSuperseded = false;
+	{
+		FScopeLock Guard(&Lock);
+		const FEntry* Entry = Entries.Find(Key);
+		bSuperseded = Entry && Entry->StoredAt > StartedAt;
+	}
+	if (!bSuperseded) Store(Key, Result);
 	if (Result.Status != EKismetAIProviderCheckStatus::Ok && Result.Status != EKismetAIProviderCheckStatus::Unchecked)
 	{
 		KISMETAI_LOG(LogKismetAIProviderCheck, Log, TEXT("%s / %s: %s (HTTP %d)"),

@@ -171,6 +171,21 @@ public:
 	UFUNCTION()
 	void OpenApiKeys(const FString& ProviderId);
 
+	/**
+	 * Start a provider's account sign-in (ChatGPT plan, GitHub Copilot, ...): opens
+	 * the settings window on that provider, which shows the code, and the browser.
+	 * A provider without a sign-in just opens the window.
+	 */
+	UFUNCTION()
+	void StartProviderSignIn(const FString& ProviderId);
+
+	/**
+	 * Run a tiny test conversation with a tool call on the selected model, to prove that a
+	 * run can work. The answer arrives as window.onConnectionTest.
+	 */
+	UFUNCTION()
+	void TestConnection();
+
 	/** Open the native bug-report window for the current session. Game-thread Slate. */
 	UFUNCTION()
 	void OpenBugReport();

@@ -15,6 +15,18 @@ namespace
 		return KismetAIMutationIntent::ReplayKey(ToolName, CanonicalArgs) + TEXT("\x1f") + State;
 	}
 
+	// MakeCallHash ignores expected_revision on purpose; this adds it back.
+	FString MakeRevisionCallHash(const FString& CallHash, const FString& CanonicalArgs)
+	{
+		FString Revision;
+		TSharedPtr<FJsonObject> Args;
+		if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(CanonicalArgs), Args) && Args)
+		{
+			Args->TryGetStringField(TEXT("expected_revision"), Revision);
+		}
+		return CallHash + TEXT("\x1f") + Revision;
+	}
+
 	bool IsMutation(const FString& ToolName, const FString& CanonicalArgs)
 	{
 		TSharedPtr<FJsonObject> Args;
@@ -80,7 +92,8 @@ EToolCallDisposition FKismetAILoopHealth::DecideDisposition(const FString& ToolN
 		bAnyMutation = true;
 
 		// R3b: this exact edit already failed and nothing has changed since.
-		if (SeenFailedMutationCallHashes.Contains(CallHash))
+		if (SeenFailedMutationCallHashes.Contains(CallHash)
+			|| SeenRevisionRefusedCallHashes.Contains(MakeRevisionCallHash(CallHash, CanonicalArgs)))
 		{
 			return EToolCallDisposition::SkipRepeatedFailedEdit;
 		}
@@ -90,7 +103,7 @@ EToolCallDisposition FKismetAILoopHealth::DecideDisposition(const FString& ToolN
 }
 
 void FKismetAILoopHealth::OnToolResult(const FString& ToolName, const FString& CanonicalArgs,
-	bool bShortCircuited, bool bErrored, const FString& ObservedState)
+	bool bShortCircuited, bool bErrored, const FString& ObservedState, bool bRevisionRefused)
 {
 	if (bShortCircuited) return;
 	const FString Key = MakeCallHash(ToolName, CanonicalArgs, ObservedState);
@@ -102,7 +115,8 @@ void FKismetAILoopHealth::OnToolResult(const FString& ToolName, const FString& C
 	if (!IsMutation(ToolName, CanonicalArgs)) return;
 	if (bErrored)
 	{
-		SeenFailedMutationCallHashes.Add(Key);
+		if (bRevisionRefused) SeenRevisionRefusedCallHashes.Add(MakeRevisionCallHash(Key, CanonicalArgs));
+		else SeenFailedMutationCallHashes.Add(Key);
 		return;
 	}
 	bTurnMutated = true;

@@ -152,6 +152,23 @@ public:
 	// Check the selected provider and model in the background (pre-run check
 	// cache) and tell the panels when the answer arrives. Game thread.
 	void RefreshProviderCheck(bool bForce = false);
+
+	// The live connection test (KismetAIConnectionTest): a tiny paid
+	// conversation with a tool call. Runs when a provider is connected, and when the user asks.
+	struct FConnectionTest
+	{
+		bool bRunning = false;
+		FString Model;
+		FKismetAIProviderCheckResult Result;   // once bRunning is false
+	};
+	// Test ProviderId with the model a new connection starts on (the selected
+	// model when that provider is selected). Empty = the current selection.
+	// Panels hear window.onConnectionTest when it starts and ends. Game thread.
+	void TestConnection(const FString& ProviderId = FString());
+	// The last test of a provider this session, or null. Game thread.
+	const FConnectionTest* FindConnectionTest(const FString& ProviderId) const { return ConnectionTests.Find(ProviderId); }
+	// The model a newly connected provider starts on; empty when it lists none.
+	static FString FirstModelOf(const FString& ProviderId);
 	// Every provider, model and key change lands here; reports provider_configured.
 	void SetAgentConfig(const FKismetAIAgentConfig& InConfig);
 
@@ -597,6 +614,8 @@ private:
 	// Tab focus management — prevent Details tab from stealing focus during agent operations
 	friend class FKismetAIBlueprintTabFactory;
 	TWeakPtr<SDockTab> BlueprintEditorKismetTab;
+
+	TMap<FString, FConnectionTest> ConnectionTests;   // provider id -> last test
 
 	// --- Panel registry & agent state ---
 	TArray<SKismetAIPanel*> RegisteredPanels;

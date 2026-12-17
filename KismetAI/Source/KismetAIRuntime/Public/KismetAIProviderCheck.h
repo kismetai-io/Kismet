@@ -19,7 +19,8 @@ class FJsonObject;
 // provider does not serve, Ollama not started) used to surface only as the
 // first model request's error. The check finds them with free requests only:
 // the profile's model list (models_url) and, where the provider publishes one,
-// its balance endpoint (balance_url). It never sends a completion request.
+// its balance endpoint (balance_url). It never sends a completion request;
+// KismetAIConnectionTest does, once, when a provider is connected.
 //
 // The check runs on the thread pool and its result is cached for a short time
 // per profile, base URL, key and model. A launch reads the cache and never
@@ -37,6 +38,9 @@ enum class EKismetAIProviderCheckStatus : uint8
 	ModelNotFound,  // the list does not name the model (or the local runtime has not pulled it)
 	ServerDown,     // a local or custom server did not answer
 	RateLimited,    // 429: a warning only
+	// Only KismetAIConnectionTest finds these two.
+	ToolsUnsupported, // the model or server refuses tool calls, which every edit needs
+	TestFailed,     // the test request failed for another reason: a warning only
 };
 
 struct KISMETAIRUNTIME_API FKismetAIProviderCheckResult
@@ -56,7 +60,8 @@ struct KISMETAIRUNTIME_API FKismetAIProviderCheckResult
 
 	// Closed code for the panel, REST and run_blocked: provider_key_rejected,
 	// provider_no_credit, model_unavailable, local_server_down,
-	// provider_rate_limited. Empty for Ok and Unchecked.
+	// provider_rate_limited, model_tools_unsupported, connection_test_failed.
+	// Empty for Ok and Unchecked.
 	FString Code() const;
 
 	// {code, error_code, message, provider, model, http_status, action_url,
@@ -75,9 +80,15 @@ namespace KismetAIProviderCheck
 	KISMETAIRUNTIME_API FKismetAIProviderCheckResult Run(const FKismetAIAgentConfig& Config,
 		const FKismetAIProviderProfile& Profile, IKismetAIHttpFetcher& Fetcher);
 
-	// The status a list or balance response means, before any body is read.
+	// A result for Config's selection with the status's message and link filled
+	// in. Message replaces the standard wording; TestFailed has none of its own.
+	KISMETAIRUNTIME_API FKismetAIProviderCheckResult MakeResult(const FKismetAIAgentConfig& Config,
+		const FKismetAIProviderProfile& Profile, EKismetAIProviderCheckStatus Status, int32 HttpStatus, const FString& Message = FString());
+
+	// The status a list or balance response means. Body only tells a bad key from
+	// another refusal where the provider answers both with HTTP 400 (Google).
 	// 2xx = Ok; no answer = ServerDown for a self-hosted profile, else Unchecked.
-	KISMETAIRUNTIME_API EKismetAIProviderCheckStatus ClassifyStatus(int32 HttpStatus, bool bSelfHosted);
+	KISMETAIRUNTIME_API EKismetAIProviderCheckStatus ClassifyStatus(int32 HttpStatus, bool bSelfHosted, const FString& Body = FString());
 
 	// Whether Live names WireModel: exact (case-insensitive), a dated snapshot
 	// of it (claude-x-5 / claude-x-5-20261101), Ollama's implicit ":latest", or
@@ -116,7 +127,8 @@ public:
 	void RequestAsync(const FKismetAIAgentConfig& Config, bool bForce = false,
 		TFunction<void(const FKismetAIProviderCheckResult&)> OnDone = nullptr);
 
-	// Blocking check that stores its result. Call off the game thread (tests
+	// Blocking check that stores its result, unless a newer answer (a live test's)
+	// was stored while it ran. Call off the game thread (tests
 	// call it directly with a fake fetcher).
 	FKismetAIProviderCheckResult CheckNow(const FKismetAIAgentConfig& Config);
 
@@ -130,6 +142,7 @@ private:
 	{
 		FKismetAIProviderCheckResult Result;
 		double ExpiresAt = 0.0;
+		double StoredAt = 0.0;
 	};
 
 	TSharedRef<IKismetAIHttpFetcher> Fetcher;
