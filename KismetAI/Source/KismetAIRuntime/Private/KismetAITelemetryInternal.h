@@ -8,6 +8,7 @@
 
 struct FKismetAIAgentConfig;
 class FJsonObject;
+class IHttpRequest;
 
 // Internals of KismetAITelemetry that need to be reachable from automation
 // tests without becoming part of the public plugin API. Tests in
@@ -113,6 +114,13 @@ namespace KismetAITelemetryInternal
 	// not this start's to send: owned by this process or by another live
 	// process (IsAlive), unreadable, or older than 7 days (then removed).
 	TSharedPtr<FJsonObject> ReplayBodyFor(const FString& Path, uint32 CurrentPid, TFunctionRef<bool(uint32)> IsAlive);
+
+	// The outer object every POST to the Kismet backend is wrapped in:
+	// {machine_id, plugin_version, os, ue_version, data}.
+	TSharedRef<FJsonObject> MakeEnvelope(const TSharedPtr<FJsonObject>& Data);
+
+	// Adds the deployment-protection header used against preview backends.
+	void ApplyVercelBypass(const TSharedRef<IHttpRequest>& Request);
 
 	// Parametric sanitizer for diagnostic strings. Replaces:
 	//   - ProjectDir prefix              -> <ProjectDir>/

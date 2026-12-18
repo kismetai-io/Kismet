@@ -28,4 +28,14 @@ public:
 
 	UPROPERTY(EditAnywhere, config, Category = "Backend", meta=(EditCondition="Backend == EKismetAIBackend::Custom"))
 	FString CustomUrl;
+
+	/**
+	 * Lets people working in this project share their sessions with Kismet
+	 * when they have opted in on their own account. Turn it off to make sure
+	 * nothing from this project is shared: nobody is asked, and no session is
+	 * uploaded from it, whatever their account says. Saved to
+	 * Config/DefaultKismetAI.ini, so it can be committed for the whole team.
+	 */
+	UPROPERTY(EditAnywhere, config, Category = "Privacy", meta=(DisplayName="Allow session sharing"))
+	bool bAllowSessionSharing = true;
 };

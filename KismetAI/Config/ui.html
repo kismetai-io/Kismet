@@ -2154,6 +2154,21 @@ body.chat-empty #account-hint.visible { display: block; }
 	cursor: default;
 	box-shadow: none;
 }
+#login-prompt .share-choices { display: flex; gap: 12px; }
+/* Both answers share one style: neither is the highlighted default. */
+#login-prompt .share-choice-btn {
+	background: var(--ue-input);
+	border: 1px solid var(--ue-border);
+	border-radius: 6px;
+	color: var(--ue-foreground);
+	font-weight: 700;
+	font-size: 13px;
+	min-width: 132px;
+	padding: 10px 20px;
+	cursor: pointer;
+}
+#login-prompt .share-choice-btn:hover { border-color: var(--ue-primary); }
+#login-prompt .share-choice-btn:disabled { color: var(--ue-dim); cursor: default; border-color: var(--ue-border); }
 .account-link {
 	color: var(--ue-primary);
 	text-decoration: none;
@@ -2774,14 +2789,44 @@ body.chat-empty #account-hint.visible { display: block; }
 		</svg>
 		<h2>Help improve Kismet</h2>
 		<p>
-			Kismet collects telemetry to debug failures and improve the plugin —
-			crash reports, errors, tool-call breadcrumbs, and agent run
-			transcripts. You can turn any category off anytime in your account
-			settings on the web.
+			Kismet collects telemetry to debug failures and improve the plugin:
+			crash reports, errors, tool-call breadcrumbs, and run details such
+			as model, duration and outcome. Your prompts and the assistant's
+			replies are not included. You can turn any category off anytime in
+			your account settings on the web.
 		</p>
 		<button id="kismet-telemetry-accept-btn" type="button" onclick="acceptTelemetryConsent()">Got it</button>
 		<a class="account-link" id="kismet-telemetry-manage-link" onclick="openTelemetrySettings()">Manage telemetry settings</a>
 		<div id="kismet-telemetry-error" style="color:var(--ue-error); font-size:13px; min-height:18px;"></div>
+	</div>
+
+	<!-- Share sessions: asked once after sign-in. Nothing is preselected and
+	     both answers look the same. data-consent-version names this wording
+	     and must match KismetAIAuth::GetShareSessionsConsentVersion(). -->
+	<div id="login-state-share" data-consent-version="2026-12-18" style="display:none; flex-direction:column; align-items:center; gap:16px;">
+		<h2 id="kismet-share-title">Share your sessions with Kismet?</h2>
+		<p>
+			If you agree, Kismet uploads each session after a run: your prompts,
+			the assistant's replies, and tool calls with their results. File
+			paths and secrets are removed first. The system prompt, images
+			and API keys are not sent, and the results of tools that read
+			source code or logs are left out.
+		</p>
+		<p>
+			We use shared sessions to find failures and to build evaluations
+			of the agent. Sharing is off unless you turn it on. You can turn
+			it off or delete shared sessions anytime in your account settings.
+		</p>
+		<div class="share-choices">
+			<button type="button" class="share-choice-btn" id="kismet-share-yes-btn" onclick="answerShareSessions('opt_in')">Share sessions</button>
+			<button type="button" class="share-choice-btn" id="kismet-share-no-btn" onclick="answerShareSessions('not_now')">Not now</button>
+			<!-- Shown instead of the two above when the account already shares
+			     (opened from the More menu or /share). -->
+			<button type="button" class="share-choice-btn" id="kismet-share-stop-btn" style="display:none" onclick="answerShareSessions('opt_out')">Stop sharing</button>
+			<button type="button" class="share-choice-btn" id="kismet-share-keep-btn" style="display:none" onclick="answerShareSessions('keep')">Keep sharing</button>
+		</div>
+		<a class="account-link" onclick="kismetOpenLoginLink('https://kismetai.io/privacy')">Privacy policy</a>
+		<div id="kismet-share-error" style="color:var(--ue-error); font-size:13px; min-height:18px;"></div>
 	</div>
 
 	<!-- Footer links -->
@@ -2826,6 +2871,7 @@ body.chat-empty #account-hint.visible { display: block; }
 <div id="more-menu" role="menu" aria-label="More">
 	<div id="more-account"></div>
 	<button type="button" role="menuitem" id="more-signin" onclick="closeMoreMenu();requestAccountLogin()">Sign in to Kismet</button>
+	<button type="button" role="menuitem" id="more-share" style="display:none" onclick="closeMoreMenu();openShareSessions()">Share sessions</button>
 	<button type="button" role="menuitem" id="more-signout" onclick="closeMoreMenu();kismetSignOut()">Sign out</button>
 	<hr>
 	<button type="button" role="menuitem" id="more-use-provider" hidden onclick="closeMoreMenu();confirmOwnProviderFromMenu()">Use my provider</button>
@@ -4337,6 +4383,18 @@ var currentTelemetryConsented = false;
 // so once acknowledged we never re-show it — even if a later /me push (or a
 // failed consent POST) still reports the server hasn't recorded consent yet.
 var telemetryConsentAcknowledged = false;
+// One-time "Share sessions" question. The editor says whether to ask (signed
+// in, server-confirmed as never answered, sharing allowed in this project).
+// shareSessionsAnswered is set once the user answers in this session, so a
+// later state push cannot bring the question back.
+var currentAskShareSessions = false;
+var shareSessionsAnswered = false;
+// The lasting control (More menu, /share). The editor reports the account's
+// confirmed choice: 'on', 'off', 'blocked' (turned off for this project or
+// machine) or '' (signed out or not confirmed yet: no control is shown).
+// shareSessionsManage is true while the screen is open from that control.
+var currentShareSessionsState = '';
+var shareSessionsManage = false;
 // ── Tab state ──
 let tabs = [];       // [{id, sessionId, title}]
 let activeTabId = null;
@@ -7650,11 +7708,13 @@ function updateWelcome() {
 	}
 }
 
-window.onInitialState = function(bpPath, serverRunning, hasApiKey, modelDisplay, thinkingMode, thinkingDisplay, thinkingBudget, effortLevel, hasSession, email, telemetryConsentKnown, telemetryConsented) {
+window.onInitialState = function(bpPath, serverRunning, hasApiKey, modelDisplay, thinkingMode, thinkingDisplay, thinkingBudget, effortLevel, hasSession, email, telemetryConsentKnown, telemetryConsented, askShareSessions, shareSessionsState) {
 	// Telemetry-consent gate state (server-confirmed). Kept before
 	// applyLoginState so the consent notice reflects truth on the first call.
 	currentTelemetryConsentKnown = !!telemetryConsentKnown;
 	currentTelemetryConsented = !!telemetryConsented;
+	currentAskShareSessions = !!askShareSessions;
+	currentShareSessionsState = ['on', 'off', 'blocked'].indexOf(shareSessionsState) >= 0 ? shareSessionsState : '';
 	// Blueprint
 	activeBlueprintPath = bpPath || '';
 	updateBlueprintPill();
@@ -7916,6 +7976,7 @@ const COMMANDS = [
 	{ name: '/logout',  description: 'Sign out of your Kismet account' },
 	{ name: '/model',   description: 'Switch model (opus, sonnet, haiku, sol, gemini, deepseek, glm, ...)' },
 	{ name: '/provider', description: 'List providers, or use one: /provider <id> [model] [base-url]' },
+	{ name: '/share',   description: 'Turn sharing your sessions with Kismet on or off' },
 	{ name: '/status',  description: 'Show server, blueprint, and model info' },
 	{ name: '/update',  description: 'Check for a new version of the Kismet plugin' },
 ];
@@ -8061,6 +8122,10 @@ function executeCommand(cmd) {
 			kismetSignOut();
 			break;
 
+		case '/share':
+			openShareSessions();
+			break;
+
 		case '/keys':
 			if (window.ue && window.ue.kismetai && window.ue.kismetai.opensettings) {
 				window.ue.kismetai.opensettings();
@@ -8121,7 +8186,7 @@ function autoStartUpdateCheck() {
 }
 
 var KISMET_RELEASES_URL = 'https://kismetai.io/releases/';
-var KISMET_DOWNLOAD_URL = 'https://kismetai.io/download';
+var KISMET_DOWNLOAD_URL = 'https://kismetai.io/download?utm_source=kismet_editor&utm_medium=plugin&utm_campaign=update_prompt';
 var updateBannerOffer = null;
 
 // The user's choice on an update prompt, for the update funnel telemetry.
@@ -8133,7 +8198,8 @@ function reportUpdateChoice(step, source) {
 }
 
 function releaseNotesUrl(version) {
-	return KISMET_RELEASES_URL + encodeURIComponent(version || '');
+	return KISMET_RELEASES_URL + encodeURIComponent(version || '')
+		+ '?utm_source=kismet_editor&utm_medium=plugin&utm_campaign=release_notes';
 }
 
 function hideUpdateBanner() {
@@ -8328,6 +8394,7 @@ let kismetVerificationUrl = '';
 function applyLoginState(hasSession, hasApiKey, email) {
 	currentHasSession = !!hasSession;
 	currentEmail = email || '';
+	if (!currentHasSession) shareSessionsManage = false;
 
 	// Stop any in-flight poll if state changed externally
 	if (kismetPollInterval && currentHasSession) {
@@ -8336,6 +8403,8 @@ function applyLoginState(hasSession, hasApiKey, email) {
 	}
 
 	const loginStateTelemetry = document.getElementById('login-state-telemetry');
+	const loginStateShare = document.getElementById('login-state-share');
+	if (loginStateShare) loginStateShare.style.display = 'none';
 
 	if (accountLoginRequested && !currentHasSession) {
 		// No kismet session — show kismet sign-in
@@ -8357,6 +8426,14 @@ function applyLoginState(hasSession, hasApiKey, email) {
 		// user clicks "Got it" (telemetryConsentAcknowledged), we never re-gate.
 		loginStateKismet.style.display = 'none';
 		if (loginStateTelemetry) loginStateTelemetry.style.display = 'flex';
+		loginPrompt.classList.add('visible');
+	} else if (currentHasSession && ((currentAskShareSessions && !shareSessionsAnswered) || shareSessionsManage)) {
+		// Signed in and never asked: ask once, after the telemetry notice.
+		// The same screen is opened on request from the More menu or /share.
+		renderShareScreen();
+		loginStateKismet.style.display = 'none';
+		if (loginStateTelemetry) loginStateTelemetry.style.display = 'none';
+		if (loginStateShare) loginStateShare.style.display = 'flex';
 		loginPrompt.classList.add('visible');
 	} else {
 		// Chat is enabled. API keys are no longer gated here;
@@ -8409,6 +8486,94 @@ window.onTelemetryConsentResult = function(ok) {
 	}
 };
 
+// ── Share sessions ──
+// "Share sessions" is consent, so it counts only once the server has recorded
+// it: the question stays up until that succeeds, with an error to retry.
+// "Not now" is not consent and always closes the question at once; if it could
+// not be recorded, the question simply returns on a later launch.
+function setShareButtonsDisabled(disabled) {
+	['kismet-share-yes-btn', 'kismet-share-no-btn', 'kismet-share-stop-btn', 'kismet-share-keep-btn'].forEach(function(id) {
+		const btn = document.getElementById(id);
+		if (btn) btn.disabled = disabled;
+	});
+}
+// The screen has two forms. Asking (never answered, or sharing is off):
+// "Share sessions" / "Not now". Already sharing: "Stop sharing" / "Keep sharing".
+function renderShareScreen() {
+	const sharing = shareSessionsManage && currentShareSessionsState === 'on';
+	const title = document.getElementById('kismet-share-title');
+	if (title) title.textContent = sharing ? 'You are sharing sessions with Kismet' : 'Share your sessions with Kismet?';
+	[['kismet-share-yes-btn', !sharing], ['kismet-share-no-btn', !sharing],
+	 ['kismet-share-stop-btn', sharing], ['kismet-share-keep-btn', sharing]].forEach(function(pair) {
+		const btn = document.getElementById(pair[0]);
+		if (btn) btn.style.display = pair[1] ? '' : 'none';
+	});
+}
+// Opens the screen on request, whatever was answered before.
+function openShareSessions() {
+	if (!currentHasSession) { addStatusMessage('Sign in to Kismet to share sessions.'); return; }
+	if (currentShareSessionsState === 'blocked') {
+		addStatusMessage('Session sharing is turned off for this project.');
+		return;
+	}
+	if (currentShareSessionsState === '') {
+		addStatusMessage('Could not reach your Kismet account yet. Try again in a moment.');
+		return;
+	}
+	const err = document.getElementById('kismet-share-error');
+	if (err) err.textContent = '';
+	shareSessionsManage = true;
+	applyLoginState(currentHasSession, false, currentEmail);
+}
+function closeShareScreen() {
+	shareSessionsAnswered = true;
+	shareSessionsManage = false;
+	applyLoginState(currentHasSession, false, currentEmail);
+}
+function shareSaveError(action) {
+	return action === 'opt_out'
+		? 'Could not save your choice. You are still sharing; try again.'
+		: 'Could not save your choice. Try again, or choose Not now.';
+}
+function answerShareSessions(action) {
+	const err = document.getElementById('kismet-share-error');
+	if (err) err.textContent = '';
+	const bridge = window.ue && window.ue.kismetai;
+	if (action === 'keep') { closeShareScreen(); return; }
+	if (action === 'not_now') {
+		// Opened on request, the question is already settled: just close.
+		const settled = shareSessionsManage;
+		closeShareScreen();
+		if (!settled && bridge && bridge.setsharesessionschoice) bridge.setsharesessionschoice(action);
+		return;
+	}
+	// Turning sharing on or off waits for the server, so the screen never
+	// claims a state the account does not have.
+	if (!bridge || !bridge.setsharesessionschoice) {
+		if (err) err.textContent = shareSaveError(action);
+		return;
+	}
+	setShareButtonsDisabled(true);
+	bridge.setsharesessionschoice(action);
+}
+window.onShareSessionsResult = function(ok, action) {
+	setShareButtonsDisabled(false);
+	if (action !== 'opt_in' && action !== 'opt_out') return;
+	if (ok) {
+		const requested = shareSessionsManage;
+		currentShareSessionsState = action === 'opt_in' ? 'on' : 'off';
+		closeShareScreen();
+		if (action === 'opt_out') {
+			addStatusMessage('Session sharing is off. Sessions already shared stay until you delete them in your account settings.');
+		} else if (requested) {
+			addStatusMessage('Session sharing is on.');
+		}
+		return;
+	}
+	const err = document.getElementById('kismet-share-error');
+	if (err) err.textContent = shareSaveError(action);
+};
+
 // ── Nudge cards ──
 // Small single-purpose cards at the bottom of the panel. At most one per
 // editor session, and only after an agent run ends (never at launch or mid-run).
@@ -8423,7 +8588,7 @@ window.onTelemetryConsentResult = function(ok) {
 //   discord — from the 6th run.
 // × snoozes a card for 14 days. Local state lives in <ConfigDir>/nudges.json.
 var KISMET_GITHUB_REPO_URL = 'https://github.com/kismetai-io/Kismet';
-var KISMET_FEEDBACK_URL = 'https://kismetai.io/contact';
+var KISMET_FEEDBACK_URL = 'https://kismetai.io/contact?utm_source=kismet_editor&utm_medium=plugin&utm_campaign=feedback';
 var NUDGE_ENJOY_MIN_RUNS = 3;
 var NUDGE_DISCORD_MIN_RUNS = 6;
 var NUDGE_SNOOZE_DAYS = 14;
@@ -8668,6 +8833,12 @@ function updateSessionFooter() {
 	if (account) account.textContent = currentHasSession ? 'Signed in as ' + (currentEmail || '(unknown)') : '';
 	if (signIn) signIn.style.display = currentHasSession ? 'none' : '';
 	if (signOut) signOut.style.display = currentHasSession ? '' : 'none';
+	const share = document.getElementById('more-share');
+	if (share) {
+		const state = currentHasSession ? currentShareSessionsState : '';
+		share.style.display = state ? '' : 'none';
+		share.textContent = 'Share sessions: ' + (state === 'on' ? 'On' : state === 'blocked' ? 'Off for this project' : 'Off');
+	}
 	const hint = document.getElementById('account-hint');
 	if (hint) hint.classList.toggle('visible', !currentHasSession && accountAsked && !accountHintDismissed);
 }

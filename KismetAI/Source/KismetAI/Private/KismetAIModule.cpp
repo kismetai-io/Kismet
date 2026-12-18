@@ -398,6 +398,13 @@ void FKismetAIModule::StartupModule()
 		return FString();
 	});
 
+	// The same inversion for the project's share-sessions switch.
+	KismetAIAuth::SetShareSessionsAllowedResolver([]() -> bool
+	{
+		const UKismetAISettings* Settings = GetDefault<UKismetAISettings>();
+		return !Settings || Settings->bAllowSessionSharing;
+	});
+
 	KISMETAI_LOG(LogKismetAI, Log, TEXT("Kismet starting up..."));
 
 	// Lifetime sentinel for cross-thread callbacks; reset in ShutdownModule.
@@ -804,7 +811,7 @@ void FKismetAIModule::ScheduleUpdateNotification()
 			Notice.HyperlinkText = NSLOCTEXT("KismetAI", "UpdateWhatsNew", "What's new");
 			Notice.Hyperlink = FSimpleDelegate::CreateLambda([Latest]()
 			{
-				FPlatformProcess::LaunchURL(*FString::Printf(TEXT("https://kismetai.io/releases/%s"), *Latest), nullptr, nullptr);
+				FPlatformProcess::LaunchURL(*FString::Printf(TEXT("https://kismetai.io/releases/%s?utm_source=kismet_editor&utm_medium=plugin&utm_campaign=update_notification"), *Latest), nullptr, nullptr);
 			});
 
 			TSharedRef<TWeakPtr<SNotificationItem>> Item = MakeShared<TWeakPtr<SNotificationItem>>();

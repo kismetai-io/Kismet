@@ -3,7 +3,7 @@
   "name": "io.github.kismetai-io/kismet",
   "title": "Kismet for Unreal Engine",
   "description": "Read, edit and compile Unreal Engine Blueprints, materials and widgets in a running editor.",
-  "websiteUrl": "https://kismetai.io/docs/mcp-server",
+  "websiteUrl": "https://kismetai.io/docs/mcp-server?utm_source=mcp_registry&utm_medium=listing&utm_campaign=server_json",
   "repository": {
     "url": "https://github.com/kismetai-io/Kismet",
     "source": "github",
