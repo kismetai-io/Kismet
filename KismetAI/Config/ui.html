@@ -8186,7 +8186,7 @@ function autoStartUpdateCheck() {
 }
 
 var KISMET_RELEASES_URL = 'https://kismetai.io/releases/';
-var KISMET_DOWNLOAD_URL = 'https://kismetai.io/download';
+var KISMET_DOWNLOAD_URL = 'https://kismetai.io/download?utm_source=kismet_editor&utm_medium=plugin&utm_campaign=update_prompt';
 var updateBannerOffer = null;
 
 // The user's choice on an update prompt, for the update funnel telemetry.
@@ -8198,7 +8198,8 @@ function reportUpdateChoice(step, source) {
 }
 
 function releaseNotesUrl(version) {
-	return KISMET_RELEASES_URL + encodeURIComponent(version || '');
+	return KISMET_RELEASES_URL + encodeURIComponent(version || '')
+		+ '?utm_source=kismet_editor&utm_medium=plugin&utm_campaign=release_notes';
 }
 
 function hideUpdateBanner() {
@@ -8587,7 +8588,7 @@ window.onShareSessionsResult = function(ok, action) {
 //   discord — from the 6th run.
 // × snoozes a card for 14 days. Local state lives in <ConfigDir>/nudges.json.
 var KISMET_GITHUB_REPO_URL = 'https://github.com/kismetai-io/Kismet';
-var KISMET_FEEDBACK_URL = 'https://kismetai.io/contact';
+var KISMET_FEEDBACK_URL = 'https://kismetai.io/contact?utm_source=kismet_editor&utm_medium=plugin&utm_campaign=feedback';
 var NUDGE_ENJOY_MIN_RUNS = 3;
 var NUDGE_DISCORD_MIN_RUNS = 6;
 var NUDGE_SNOOZE_DAYS = 14;

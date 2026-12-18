@@ -811,7 +811,7 @@ void FKismetAIModule::ScheduleUpdateNotification()
 			Notice.HyperlinkText = NSLOCTEXT("KismetAI", "UpdateWhatsNew", "What's new");
 			Notice.Hyperlink = FSimpleDelegate::CreateLambda([Latest]()
 			{
-				FPlatformProcess::LaunchURL(*FString::Printf(TEXT("https://kismetai.io/releases/%s"), *Latest), nullptr, nullptr);
+				FPlatformProcess::LaunchURL(*FString::Printf(TEXT("https://kismetai.io/releases/%s?utm_source=kismet_editor&utm_medium=plugin&utm_campaign=update_notification"), *Latest), nullptr, nullptr);
 			});
 
 			TSharedRef<TWeakPtr<SNotificationItem>> Item = MakeShared<TWeakPtr<SNotificationItem>>();
