@@ -656,6 +656,26 @@ namespace KismetAITelemetryInternal
 		return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("KismetAI") / TEXT("plugin-version.json"));
 	}
 
+	TSharedRef<FJsonObject> MakeEnvelope(const TSharedPtr<FJsonObject>& Data)
+	{
+		TSharedRef<FJsonObject> Wrapped = MakeShared<FJsonObject>();
+		// Before Initialize() the cached id is empty; the file is the source.
+		Wrapped->SetStringField(TEXT("machine_id"), GMachineId.IsEmpty() ? KismetAIAuth::GetMachineId() : GMachineId);
+		Wrapped->SetStringField(TEXT("plugin_version"), GPluginVersion);
+		Wrapped->SetStringField(TEXT("os"), GetOSString());
+		Wrapped->SetStringField(TEXT("ue_version"), GetUEVersionString());
+		if (Data.IsValid())
+		{
+			Wrapped->SetObjectField(TEXT("data"), Data);
+		}
+		return Wrapped;
+	}
+
+	void ApplyVercelBypass(const TSharedRef<IHttpRequest>& Request)
+	{
+		TelemetryApplyVercelBypass(Request);
+	}
+
 	FString SanitizeForTelemetryWithRoots(
 		FString Msg,
 		const FString& ProjectDir,

@@ -11,6 +11,7 @@
 #include "KismetAIToolExecutor.h"
 #include "KismetAITurnContext.h"
 #include "KismetAITruncation.h"
+#include "KismetAISessionShare.h"
 #include "KismetAISessionStorage.h"
 #include "KismetAIJournalReducer.h"
 #include "KismetAIToolCallJournal.h"
@@ -3669,6 +3670,13 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			: Outcome == EKismetAIRunOutcome::Completed || Outcome == EKismetAIRunOutcome::WaitingForUser
 				? TEXT("completed") : TEXT("failed"), FinalReason, Error.IsValid() ? ResultText : FString(),
 			Outcome == EKismetAIRunOutcome::Completed);
+		// The journal now holds this run's terminal record. An account that
+		// opted in shares the session; this returns at once and does nothing
+		// for everyone else.
+		if (bWritable)
+		{
+			KismetAISessionShare::ShareSessionAfterRun(CurrentSessionId, ModelClient.GetProviderName());
+		}
 		RunPhase.Store(EKismetAIRunPhase::Finished);
 		EmitMutationOutcomes();
 		if (StepCallback.IsBound()) { StepCallback.Execute(EventType, JsonObjectToString(Terminal)); }

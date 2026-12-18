@@ -2808,8 +2808,9 @@ body.chat-empty #account-hint.visible { display: block; }
 		<p>
 			If you agree, Kismet uploads each session after a run: your prompts,
 			the assistant's replies, and tool calls with their results. File
-			paths and secrets are removed first. The system prompt, images,
-			API keys, and source code or logs read by tools are not sent.
+			paths and secrets are removed first. The system prompt, images
+			and API keys are not sent, and the results of tools that read
+			source code or logs are left out.
 		</p>
 		<p>
 			We use shared sessions to find failures and to build evaluations
