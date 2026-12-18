@@ -493,6 +493,8 @@ private:
 	// Drive the external run routes, the panel launch path and
 	// the agent factory seam.
 	friend struct FKismetAIExternalRunTestAccess;
+	// Drives the editor lifecycle routes without quitting the test editor.
+	friend struct FKismetAILifecycleTestAccess;
 
 	// HTTP server
 	void StartHttpServer();
@@ -513,6 +515,18 @@ private:
 
 	bool HandleSkills(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
 	bool HandleStatus(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+
+	// --- Editor lifecycle (KismetAILifecycle.h) ---
+	// GET /api/v1/editor/health: 200 once the asset registry is loaded and tools
+	// admit work, 503 EDITOR_NOT_READY until then.
+	bool HandleEditorHealth(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+	// POST /api/v1/editor/quit {"unsaved": "refuse"|"save"|"discard"}
+	bool HandleEditorQuit(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+	// POST /api/v1/editor/live_coding: answers when the compile ends.
+	bool HandleEditorLiveCoding(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete);
+	// Created in StartupModule, before the HTTP server.
+	TUniquePtr<class FKismetAILifecycle> Lifecycle;
+
 	// POST /api/v1/agent/run — compatibility route: submits a run (or attaches
 	// to the one a repeated client_request_id names) and streams its events as
 	// they happen. The run is the same resource as POST /api/v1/agent/runs.
