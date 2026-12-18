@@ -135,6 +135,15 @@ namespace KismetAITestFakes
 		// can exercise the streaming path without a transport.
 		TMap<int32, FString> TextDeltasByCall;
 
+		// The window a local server would report, and how each refresh was asked.
+		int32 LoadedContext = 0;
+		TArray<bool> ContextRefreshes;
+		virtual int32 RefreshLoadedContext(const FKismetAIAgentConfig& Config, bool bRunStart) override
+		{
+			ContextRefreshes.Add(bRunStart);
+			return LoadedContext;
+		}
+
 	private:
 		FModelCallOutcome Respond(const FModelCallRequest& Request, const FModelCallbacks& Callbacks, bool bWithRetry)
 		{

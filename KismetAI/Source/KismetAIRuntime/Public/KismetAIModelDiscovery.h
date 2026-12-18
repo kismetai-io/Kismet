@@ -63,6 +63,9 @@ struct KISMETAIRUNTIME_API FKismetAILiveModel
 	FString Id;
 	FString DisplayName;
 	int32 ContextWindow = 0;
+	// Ollama: the window the model is running with now (/api/ps). It can be far
+	// below ContextWindow, and Ollama cuts a prompt that exceeds it.
+	int32 LoadedContext = 0;
 	int32 MaxOutputTokens = 0;
 	int64 Created = 0;                       // unix seconds
 	TOptional<FKismetAIModelPrice> Price;    // $ per million tokens
@@ -103,6 +106,14 @@ namespace KismetAIModelsApi
 	// vision support from capabilities. False on an unparsable body.
 	KISMETAIRUNTIME_API bool ApplyOllamaShow(const FString& Body, FKismetAILiveModel& Model);
 
+	// Ollama names "llama3" and "llama3:latest" are the same model; lowercase.
+	KISMETAIRUNTIME_API FString OllamaModelKey(const FString& ModelId);
+
+	// An Ollama /api/ps body: the models in memory (OllamaModelKey) and the
+	// context window each one was loaded with, 0 when an older Ollama does not
+	// report it. False on an unparsable body.
+	KISMETAIRUNTIME_API bool ParseOllamaPs(const FString& Body, TMap<FString, int32>& OutLoaded);
+
 	// "claude-opus-5-5" and "claude-opus-5-6" share "claude-opus"; "gpt-6.1-sol"
 	// is "gpt-sol"; "kimi-k3.1-pro" is "kimi-k-pro". Digits never name a family.
 	KISMETAIRUNTIME_API FString FamilyKey(const FString& Id);
@@ -130,7 +141,8 @@ namespace KismetAIModelsApi
 		const TArray<FKismetAILiveModel>& Live);
 
 	// Rows for discovered local models. Context: the user's figure
-	// (UserContext, lowercase id), else the reported one, else LocalDefaultContext.
+	// (UserContext, lowercase id), else the one the model is loaded with, else the
+	// reported one, else LocalDefaultContext.
 	// Capabilities are the catalog's conservative unknown-model set; price 0.
 	KISMETAIRUNTIME_API TArray<FKismetAIModelEntry> MakeLocalEntries(const FString& ProviderId,
 		const TArray<FKismetAILiveModel>& Models, const TMap<FString, int32>& UserContext);

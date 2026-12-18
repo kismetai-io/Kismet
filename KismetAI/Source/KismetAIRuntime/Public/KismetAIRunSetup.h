@@ -8,6 +8,9 @@ class FJsonObject;
 namespace KismetAIRunSetup
 {
 	KISMETAIRUNTIME_API bool ReadOperatingContextLimit(const FJsonObject& Settings, int32& OutLimit, FString& OutError);
+	// local_idle_timeout_seconds: absent means the default; anything but a whole
+	// number in the supported range is refused, like the other run settings.
+	KISMETAIRUNTIME_API bool ReadLocalIdleTimeout(const FJsonObject& Settings, int32& OutSeconds, FString& OutError);
 	// The model a run would send. A profile with custom models takes any id
 	// without spaces or a URL scheme; a fixed-catalog profile takes only its
 	// own catalog or live-listed models. Never substitutes another model.

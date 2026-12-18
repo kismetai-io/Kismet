@@ -127,6 +127,14 @@ namespace KismetAIModelListFixtures
 			"model_info": { "general.architecture": "gemma2", "gemma2.context_length": 8192 } })json");
 	}
 
+	// /api/ps of Ollama 0.18 with OLLAMA_CONTEXT_LENGTH=4096.
+	inline FString OllamaPsQwen(int32 ContextLength = 4096)
+	{
+		return FString::Printf(TEXT(R"json({ "models": [ { "name": "qwen3:8b", "model": "qwen3:8b", "size": 5936648224,
+			"details": { "family": "qwen3" }, "expires_at": "2026-12-18T17:31:58.004183+03:00",
+			"size_vram": 5936648224, "context_length": %d } ] })json"), ContextLength);
+	}
+
 	inline FString LMStudioList()
 	{
 		return TEXT(R"json({ "models": [

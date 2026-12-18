@@ -29,6 +29,28 @@ bool KismetAIRunSetup::ReadOperatingContextLimit(const FJsonObject& Settings, in
 	return true;
 }
 
+bool KismetAIRunSetup::ReadLocalIdleTimeout(const FJsonObject& Settings, int32& OutSeconds, FString& OutError)
+{
+	OutSeconds = FKismetAIAgentConfig::DefaultLocalIdleTimeoutSeconds;
+	const TSharedPtr<FJsonValue> Value = Settings.TryGetField(TEXT("local_idle_timeout_seconds"));
+	if (!Value.IsValid())
+	{
+		return true;
+	}
+	double Number = 0;
+	if (Value->Type != EJson::Number || !Value->TryGetNumber(Number) || !FMath::IsFinite(Number)
+		|| Number < FKismetAIAgentConfig::MinLocalIdleTimeoutSeconds
+		|| Number > FKismetAIAgentConfig::MaxLocalIdleTimeoutSeconds
+		|| FMath::FloorToDouble(Number) != Number)
+	{
+		OutError = FString::Printf(TEXT("local_idle_timeout_seconds must be a whole number of seconds from %d to %d. Correct settings before running."),
+			FKismetAIAgentConfig::MinLocalIdleTimeoutSeconds, FKismetAIAgentConfig::MaxLocalIdleTimeoutSeconds);
+		return false;
+	}
+	OutSeconds = static_cast<int32>(Number);
+	return true;
+}
+
 bool KismetAIRunSetup::ValidateModel(const FKismetAIAgentConfig& Config, FString& OutError)
 {
 	const FString Model = Config.Model.TrimStartAndEnd();

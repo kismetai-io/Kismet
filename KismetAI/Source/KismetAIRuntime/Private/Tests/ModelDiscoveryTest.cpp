@@ -331,6 +331,88 @@ bool FModelDiscovery_Ollama::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModelDiscovery_OllamaPsParses,
+	"KismetAI.ModelDiscovery.OllamaPsParses", ModelDiscoveryTestFlags)
+bool FModelDiscovery_OllamaPsParses::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIModelsApi;
+	TMap<FString, int32> Loaded;
+	TestTrue(TEXT("a loaded model parses"), ParseOllamaPs(OllamaPsQwen(), Loaded));
+	TestEqual(TEXT("its loaded window"), Loaded.FindRef(TEXT("qwen3:8b")), 4096);
+	TestTrue(TEXT("nothing loaded is a valid answer"), ParseOllamaPs(TEXT("{\"models\":[]}"), Loaded));
+	TestEqual(TEXT("and lists nothing"), Loaded.Num(), 0);
+	TestTrue(TEXT("an older Ollama without the field parses"), ParseOllamaPs(TEXT("{\"models\":[{\"name\":\"Llama3:latest\"}]}"), Loaded));
+	TestTrue(TEXT("the model is listed"), Loaded.Contains(TEXT("llama3:latest")));
+	TestEqual(TEXT("with no known window"), Loaded.FindRef(TEXT("llama3:latest")), 0);
+	TestFalse(TEXT("not JSON"), ParseOllamaPs(TEXT("404 page not found"), Loaded));
+	TestFalse(TEXT("no models array"), ParseOllamaPs(TEXT("{}"), Loaded));
+	TestEqual(TEXT("an untagged name means latest"), OllamaModelKey(TEXT("Llama3")), FString(TEXT("llama3:latest")));
+	TestEqual(TEXT("a registry port is not a tag"), OllamaModelKey(TEXT("host:5000/me/llama3")), FString(TEXT("host:5000/me/llama3:latest")));
+	TestEqual(TEXT("a tag is kept"), OllamaModelKey(TEXT("qwen3:8b")), FString(TEXT("qwen3:8b")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModelDiscovery_OllamaLoadedContext,
+	"KismetAI.ModelDiscovery.OllamaLoadedContext", ModelDiscoveryTestFlags)
+bool FModelDiscovery_OllamaLoadedContext::RunTest(const FString& Parameters)
+{
+	const FString PsUrl = TEXT("http://localhost:11434/api/ps");
+	FTestWorld World;
+	World.Fetcher->On(TEXT("http://localhost:11434/api/tags"), 200, OllamaTags());
+	World.Fetcher->OnShow(TEXT("http://localhost:11434/api/show"), TEXT("qwen3:8b"), OllamaShowQwen());
+	World.Fetcher->On(PsUrl, 200, OllamaPsQwen(4096));
+	FKismetAIAgentConfig Config = LocalConfig();
+	Config.ProviderId = TEXT("ollama");
+	Config.Model = TEXT("qwen3:8b");
+	auto Expect = [&](const TCHAR* What, const TCHAR* Model, int32 Window, const TCHAR* Source)
+	{
+		const FKismetAIModelEntry* Entry = World.Catalog.Find(Model);
+		if (!TestNotNull(What, Entry)) return;
+		TestEqual(FString::Printf(TEXT("%s: window"), What), Entry->ContextWindow, Window);
+		TestEqual(FString::Printf(TEXT("%s: source"), What), Entry->ContextSource, FString(Source));
+	};
+
+	World.Registry->RefreshProvider(Config, Profile(TEXT("ollama")));
+	Expect(TEXT("loaded wins over /api/show"), TEXT("qwen3:8b"), 4096, TEXT("loaded"));
+	Expect(TEXT("other models keep their figure"), TEXT("mystery:latest"), KismetAIModelsApi::LocalDefaultContext, TEXT("assumed"));
+
+	World.Fetcher->On(PsUrl, 200, OllamaPsQwen(32768));
+	TestEqual(TEXT("refresh returns the loaded window"), World.Registry->RefreshLoadedContext(Config, Profile(TEXT("ollama")), false), 32768);
+	Expect(TEXT("a reload with another window is picked up"), TEXT("qwen3:8b"), 32768, TEXT("loaded"));
+
+	// Unloaded after an answer: the figure still describes this server. At run
+	// start it is dropped, so a raised limit is not judged by the old one.
+	World.Fetcher->On(PsUrl, 200, TEXT("{\"models\":[]}"));
+	TestEqual(TEXT("unloaded reports nothing"), World.Registry->RefreshLoadedContext(Config, Profile(TEXT("ollama")), false), 0);
+	Expect(TEXT("kept during a run"), TEXT("qwen3:8b"), 32768, TEXT("loaded"));
+	World.Registry->RefreshLoadedContext(Config, Profile(TEXT("ollama")), true);
+	Expect(TEXT("forgotten at run start"), TEXT("qwen3:8b"), 40960, TEXT("reported"));
+
+	// The user's own figure wins for budgeting; the real one is still returned.
+	World.Fetcher->On(PsUrl, 200, OllamaPsQwen(4096));
+	Config.ModelContextWindows.Add(TEXT("qwen3:8b"), 65536);
+	TestEqual(TEXT("the server's window is still known"), World.Registry->RefreshLoadedContext(Config, Profile(TEXT("ollama")), false), 4096);
+	Expect(TEXT("user figure wins"), TEXT("qwen3:8b"), 65536, TEXT("user"));
+
+	// A model the discovery never listed, typed without its tag.
+	FTestWorld Typed;
+	Typed.Fetcher->On(PsUrl, 200, TEXT("{\"models\":[{\"name\":\"llama3:latest\",\"context_length\":8192}]}"));
+	FKismetAIAgentConfig TypedConfig = LocalConfig();
+	TypedConfig.ProviderId = TEXT("ollama");
+	TypedConfig.Model = TEXT("llama3");
+	TestEqual(TEXT("typed model matched"), Typed.Registry->RefreshLoadedContext(TypedConfig, Profile(TEXT("ollama")), true), 8192);
+	if (TestNotNull(TEXT("typed model resolves"), Typed.Catalog.Find(TEXT("llama3"))))
+	{
+		TestEqual(TEXT("typed model window"), Typed.Catalog.Find(TEXT("llama3"))->ContextWindow, 8192);
+	}
+	TestEqual(TEXT("not offered in the picker"), Typed.RowIds(TEXT("ollama")).Num(), 0);
+
+	const int32 Before = Typed.Fetcher->Requests.Num();
+	TestEqual(TEXT("LM Studio is not asked"), Typed.Registry->RefreshLoadedContext(TypedConfig, Profile(TEXT("lmstudio")), true), 0);
+	TestEqual(TEXT("no request for it"), Typed.Fetcher->Requests.Num(), Before);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModelDiscovery_LMStudio,
 	"KismetAI.ModelDiscovery.LMStudio", ModelDiscoveryTestFlags)
 bool FModelDiscovery_LMStudio::RunTest(const FString& Parameters)

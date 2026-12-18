@@ -868,6 +868,7 @@ void FKismetAIModule::LoadSettings()
 {
 	AgentConfig.RunPolicyError.Reset();
 	AgentConfig.OperatingContextLimit = 0;
+	AgentConfig.LocalIdleTimeoutSeconds = FKismetAIAgentConfig::DefaultLocalIdleTimeoutSeconds;
 	AgentConfig.ProviderId.Reset();
 	AgentConfig.RunBudgetError.Reset();
 	AgentConfig.RunLimits = FKismetAIRunLimits();
@@ -890,6 +891,7 @@ void FKismetAIModule::LoadSettings()
 
 	FKismetAIRunLimits::ReadSettings(*Settings, AgentConfig.RunLimits, AgentConfig.RunBudgetError);
 	KismetAIRunSetup::ReadOperatingContextLimit(*Settings, AgentConfig.OperatingContextLimit, AgentConfig.RunPolicyError);
+	KismetAIRunSetup::ReadLocalIdleTimeout(*Settings, AgentConfig.LocalIdleTimeoutSeconds, AgentConfig.RunPolicyError);
 
 	// Provider profile (Config/providers.json). Absent = derive from the model,
 	// which is what every settings file written before profiles means.
@@ -1057,6 +1059,9 @@ void FKismetAIModule::SaveSettings()
 		if (!FKismetAIRunLimits::ReadSettings(*Existing, ExistingLimits, AgentConfig.RunBudgetError)) return;
 		int32 ExistingContextLimit = 0;
 		if (!KismetAIRunSetup::ReadOperatingContextLimit(*Existing, ExistingContextLimit, AgentConfig.RunPolicyError)) return;
+		// Set by hand in the file and kept as written there; only checked here.
+		int32 ExistingLocalTimeout = 0;
+		if (!KismetAIRunSetup::ReadLocalIdleTimeout(*Existing, ExistingLocalTimeout, AgentConfig.RunPolicyError)) return;
 		if (const TSharedPtr<FJsonValue> ProviderValue = Existing->TryGetField(TEXT("provider"));
 			ProviderValue.IsValid() && ProviderValue->Type != EJson::String)
 		{

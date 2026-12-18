@@ -100,7 +100,7 @@ struct KISMETAIRUNTIME_API FKismetAIModelEntry
 
 	// Runtime overlay rows only (live Models API, discovered local models).
 	bool bRuntime = false;
-	FString ContextSource;           // "catalog", "live", "reported", "user" or "assumed"
+	FString ContextSource;           // "catalog", "live", "reported", "loaded", "user" or "assumed"
 };
 
 class KISMETAIRUNTIME_API FKismetAIModelCatalog

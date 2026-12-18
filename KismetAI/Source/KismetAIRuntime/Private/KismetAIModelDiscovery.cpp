@@ -655,6 +655,45 @@ namespace KismetAIModelsApi
 		return true;
 	}
 
+	FString OllamaModelKey(const FString& ModelId)
+	{
+		const FString Lower = ModelId.TrimStartAndEnd().ToLower();
+		int32 Slash = INDEX_NONE;
+		Lower.FindLastChar(TEXT('/'), Slash);
+		return Lower.IsEmpty() || Lower.RightChop(Slash + 1).Contains(TEXT(":")) ? Lower : Lower + TEXT(":latest");
+	}
+
+	bool ParseOllamaPs(const FString& Body, TMap<FString, int32>& OutLoaded)
+	{
+		OutLoaded.Reset();
+		const TSharedPtr<FJsonObject> Root = ParseObject(Body);
+		const TArray<TSharedPtr<FJsonValue>>* Models = Root.IsValid() ? GetArray(Root, TEXT("models")) : nullptr;
+		if (!Models)
+		{
+			return false;
+		}
+		for (const TSharedPtr<FJsonValue>& Value : *Models)
+		{
+			const TSharedPtr<FJsonObject>* Item = nullptr;
+			if (!Value.IsValid() || !Value->TryGetObject(Item) || !Item)
+			{
+				continue;
+			}
+			double Context = 0.0;
+			(*Item)->TryGetNumberField(TEXT("context_length"), Context);
+			const int32 Tokens = static_cast<int32>(FMath::Clamp(Context, 0.0, static_cast<double>(MAX_int32)));
+			for (const TCHAR* Field : { TEXT("name"), TEXT("model") })
+			{
+				FString Name;
+				if ((*Item)->TryGetStringField(Field, Name) && !Name.IsEmpty())
+				{
+					OutLoaded.Add(OllamaModelKey(Name), Tokens);
+				}
+			}
+		}
+		return true;
+	}
+
 	FString FamilyKey(const FString& Id)
 	{
 		FString Lower = Id.ToLower();
@@ -852,6 +891,11 @@ namespace KismetAIModelsApi
 			{
 				Row.ContextWindow = *User;
 				Row.ContextSource = TEXT("user");
+			}
+			else if (Model.LoadedContext > 0)
+			{
+				Row.ContextWindow = Model.LoadedContext;
+				Row.ContextSource = TEXT("loaded");
 			}
 			else if (Model.ContextWindow > 0)
 			{

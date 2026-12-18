@@ -150,6 +150,13 @@ FKismetAIContextBudget FKismetAIContextBudget::Resolve(const FString& Model, int
 	}
 	B.RequestedMaxTokens = FMath::Max(0, RequestedMaxTokens);
 	B.OutputReserve = FMath::Min(B.RequestedMaxTokens, OutputReserveCap);
+	// The window a local model is loaded with is small and exact. Holding back a
+	// cloud-sized max_tokens would refuse prompts that do fit in it.
+	const FKismetAIModelEntry* Local = Catalog.Find(Model);
+	if (Local && Local->ContextSource == TEXT("loaded"))
+	{
+		B.OutputReserve = FMath::Min(B.OutputReserve, B.ContextWindow / LoadedWindowReserveDivisor);
+	}
 	B.EffectiveLimit = FMath::Max(1, B.ContextWindow - B.OutputReserve);
 	return B;
 }

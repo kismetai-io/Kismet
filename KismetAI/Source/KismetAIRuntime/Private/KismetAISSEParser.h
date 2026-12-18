@@ -360,6 +360,20 @@ public:
 			if (Event.Data->TryGetObjectField(TEXT("usage"), UsageObj))
 			{
 				bHasFinalOutputUsage = (*UsageObj)->TryGetNumberField(TEXT("output_tokens"), OutputTokens);
+				// The closing counts are the final ones. Ollama opens with an
+				// estimate and reports what it processed only here; Anthropic
+				// repeats the opening figures. A zero or absent count says
+				// nothing new and leaves the opening figure alone.
+				auto TakeFinal = [UsageObj](const TCHAR* Field, int32& Count)
+				{
+					int32 Final = 0;
+					if (!(*UsageObj)->TryGetNumberField(Field, Final) || Final <= 0) { return false; }
+					Count = Final;
+					return true;
+				};
+				bHasInputUsage |= TakeFinal(TEXT("input_tokens"), InputTokens);
+				TakeFinal(TEXT("cache_read_input_tokens"), CacheReadTokens);
+				TakeFinal(TEXT("cache_creation_input_tokens"), CacheWriteTokens);
 			}
 		}
 		else if (Type == TEXT("message_stop"))

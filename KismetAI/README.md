@@ -37,6 +37,17 @@ Argon selection still runs. The `gemini` alias now selects Carbon.
 Through OpenRouter, Kismet uses the rates reported by a successful Models API refresh and the
 bundled rates until then.
 
+### Local models
+
+A local server sends nothing while it reads the prompt, which can take many minutes on a slow
+machine. The panel says so while it waits. Kismet gives up after 60 minutes without output and
+sends the request once more. To change the limit, set `local_idle_timeout_seconds` (60 to 86400)
+in `~/.kismet/settings.json` and restart the editor.
+
+Ollama cuts a prompt that is longer than the context window it loaded the model with. Kismet's
+instructions and tools need about 24,000 tokens before your first message, so give Ollama a
+larger window if the panel warns you, for example `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`.
+
 ## Development
 
 The editor adapter lives in `Source/KismetAI`, the provider-neutral runtime in

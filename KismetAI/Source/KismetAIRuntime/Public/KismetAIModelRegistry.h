@@ -71,7 +71,16 @@ public:
 	// list: resolvable, priced 0, with the user's or the assumed context window.
 	void RegisterTypedModel(const FKismetAIAgentConfig& Config, const FString& ProviderId, const FString& ModelId);
 
+	// Blocking: call off the game thread. Asks Ollama which window it loaded
+	// Config.Model with and uses that figure from the next request on; the
+	// user's own figure still wins for budgeting. Returns the loaded window, 0
+	// when the model is not in memory, the server does not say, or the profile
+	// is not Ollama. With bForgetIfUnloaded a model that is not in memory also
+	// loses an earlier loaded figure: the next load may use another setting.
+	int32 RefreshLoadedContext(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile, bool bForgetIfUnloaded);
+
 private:
+	bool FetchLoadedContexts(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile, TMap<FString, int32>& OutLoaded);
 	bool FetchList(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile, bool bUseCache,
 		FString& OutBody, FDateTime& OutFetchedAt, bool& bOutReachable, FString& OutError);
 	void DiscoverOllamaDetails(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile,
