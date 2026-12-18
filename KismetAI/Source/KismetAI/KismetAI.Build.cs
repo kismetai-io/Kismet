@@ -64,6 +64,13 @@ public class KismetAI : ModuleRules
 			"Sockets"   // FInternetAddr, for the /mcp loopback peer check
 		});
 
+		// Headers only: ILiveCodingModule is an interface, and the module is
+		// looked up at run time because it is absent on other platforms.
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			PrivateIncludePathModuleNames.Add("LiveCoding");
+		}
+
 		ConfigureEmbeddedConfig(Target);
 		ConfigureDevLogging(Target);
 		ConfigureUpdaterEndpoint(Target);

@@ -35,6 +35,7 @@
 #include "KismetAIKeyStore.h"
 #include "KismetAISignIn.h"
 #include "KismetAIServerAuth.h"
+#include "KismetAILifecycle.h"
 #include "KismetAIMcpRoute.h"
 #include "KismetAILog.h"
 #include "KismetAITelemetry.h"
@@ -750,6 +751,7 @@ void FKismetAIModule::StartupModule()
 	// would reject everything before the token file lands on disk.
 	KismetAIServerAuth::Initialize();
 
+	Lifecycle = MakeUnique<FKismetAILifecycle>();
 	StartHttpServer();
 
 	FKismetAIStyle::Initialize();
@@ -1229,6 +1231,7 @@ void FKismetAIModule::ShutdownModule()
 	FKismetAILayoutCommands::Unregister();
 	FKismetAIStyle::Shutdown();
 	StopHttpServer();
+	Lifecycle.Reset();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3185,6 +3188,23 @@ void FKismetAIModule::StartHttpServer()
 		EHttpServerRequestVerbs::VERB_GET,
 		WithAuth(&FKismetAIModule::HandleStatus)));
 
+	// Health answers while the editor is busy, because "busy" is one of its
+	// answers. It reads UObjects only when the editor allows it.
+	RouteHandles.Add(HttpRouter->BindRoute(
+		FHttpPath(TEXT("/api/v1/editor/health")),
+		EHttpServerRequestVerbs::VERB_GET,
+		WithTokenOnly(&FKismetAIModule::HandleEditorHealth)));
+
+	RouteHandles.Add(HttpRouter->BindRoute(
+		FHttpPath(TEXT("/api/v1/editor/quit")),
+		EHttpServerRequestVerbs::VERB_POST,
+		WithAuth(&FKismetAIModule::HandleEditorQuit)));
+
+	RouteHandles.Add(HttpRouter->BindRoute(
+		FHttpPath(TEXT("/api/v1/editor/live_coding")),
+		EHttpServerRequestVerbs::VERB_POST,
+		WithAuth(&FKismetAIModule::HandleEditorLiveCoding)));
+
 	RouteHandles.Add(HttpRouter->BindRoute(
 		FHttpPath(TEXT("/api/v1/export_t3d")),
 		EHttpServerRequestVerbs::VERB_POST,
@@ -3446,6 +3466,12 @@ void FKismetAIModule::StartHttpServer()
 	bIsRunning = true;
 
 	KISMETAI_LOG(LogKismetAI, Log, TEXT("Kismet HTTP server started on port %d"), ServerPort);
+
+	// Last: a supervisor that finds the lockfile connects at once.
+	if (KismetAILifecycle::ShouldWriteLock())
+	{
+		KismetAILifecycle::WriteLock(KismetAILifecycle::GetLockPath(), ServerPort);
+	}
 }
 
 void FKismetAIModule::StopHttpServer()
@@ -3459,6 +3485,7 @@ void FKismetAIModule::StopHttpServer()
 	{
 		return;
 	}
+	KismetAILifecycle::RemoveLock(KismetAILifecycle::GetLockPath());
 
 	if (HttpRouter)
 	{
@@ -18266,5 +18293,53 @@ bool FKismetAIModule::HandleSkills(const FHttpServerRequest& Request, const FHtt
 	};
 	if (IsInGameThread()) Work();
 	else AsyncTask(ENamedThreads::GameThread, MoveTemp(Work));
+	return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Routes: /api/v1/editor/* (KismetAILifecycle.h)
+// ─────────────────────────────────────────────────────────────────────────────
+
+static void SendLifecycleReply(const FHttpResultCallback& OnComplete, const FKismetAILifecycle::FReply& Reply)
+{
+	if (Reply.ErrorCode.IsEmpty())
+	{
+		KismetAIExternalRunHttp::SendData(OnComplete, Reply.Status, Reply.Data);
+	}
+	else
+	{
+		KismetAIExternalRunHttp::SendErrorWithData(OnComplete, Reply.Status, Reply.ErrorCode, Reply.Message, Reply.Data);
+	}
+}
+
+bool FKismetAIModule::HandleEditorHealth(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	SendLifecycleReply(OnComplete, Lifecycle->Health(ServerPort));
+	return true;
+}
+
+bool FKismetAIModule::HandleEditorQuit(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	FString Unsaved = TEXT("refuse");
+	if (Request.Body.Num() > 0)
+	{
+		const TSharedPtr<FJsonObject> Body = ParseRequestBody(Request);
+		if (!Body.IsValid())
+		{
+			SendError(OnComplete, 400, TEXT("INVALID_JSON"), TEXT("Request body must be valid JSON"));
+			return true;
+		}
+		if (Body->HasField(TEXT("unsaved")) && !Body->TryGetStringField(TEXT("unsaved"), Unsaved)) Unsaved.Reset();
+	}
+	SendLifecycleReply(OnComplete, Lifecycle->Quit(Unsaved));
+	return true;
+}
+
+bool FKismetAIModule::HandleEditorLiveCoding(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+{
+	Lifecycle->CompileLiveCoding([OnComplete](const FKismetAILifecycle::FReply& Reply)
+	{
+		SendLifecycleReply(OnComplete, Reply);
+	});
 	return true;
 }
