@@ -2804,7 +2804,7 @@ body.chat-empty #account-hint.visible { display: block; }
 	     both answers look the same. data-consent-version names this wording
 	     and must match KismetAIAuth::GetShareSessionsConsentVersion(). -->
 	<div id="login-state-share" data-consent-version="2026-12-18" style="display:none; flex-direction:column; align-items:center; gap:16px;">
-		<h2>Share your sessions with Kismet?</h2>
+		<h2 id="kismet-share-title">Share your sessions with Kismet?</h2>
 		<p>
 			If you agree, Kismet uploads each session after a run: your prompts,
 			the assistant's replies, and tool calls with their results. File
@@ -2820,6 +2820,10 @@ body.chat-empty #account-hint.visible { display: block; }
 		<div class="share-choices">
 			<button type="button" class="share-choice-btn" id="kismet-share-yes-btn" onclick="answerShareSessions('opt_in')">Share sessions</button>
 			<button type="button" class="share-choice-btn" id="kismet-share-no-btn" onclick="answerShareSessions('not_now')">Not now</button>
+			<!-- Shown instead of the two above when the account already shares
+			     (opened from the More menu or /share). -->
+			<button type="button" class="share-choice-btn" id="kismet-share-stop-btn" style="display:none" onclick="answerShareSessions('opt_out')">Stop sharing</button>
+			<button type="button" class="share-choice-btn" id="kismet-share-keep-btn" style="display:none" onclick="answerShareSessions('keep')">Keep sharing</button>
 		</div>
 		<a class="account-link" onclick="kismetOpenLoginLink('https://kismetai.io/privacy')">Privacy policy</a>
 		<div id="kismet-share-error" style="color:var(--ue-error); font-size:13px; min-height:18px;"></div>
@@ -2867,6 +2871,7 @@ body.chat-empty #account-hint.visible { display: block; }
 <div id="more-menu" role="menu" aria-label="More">
 	<div id="more-account"></div>
 	<button type="button" role="menuitem" id="more-signin" onclick="closeMoreMenu();requestAccountLogin()">Sign in to Kismet</button>
+	<button type="button" role="menuitem" id="more-share" style="display:none" onclick="closeMoreMenu();openShareSessions()">Share sessions</button>
 	<button type="button" role="menuitem" id="more-signout" onclick="closeMoreMenu();kismetSignOut()">Sign out</button>
 	<hr>
 	<button type="button" role="menuitem" id="more-use-provider" hidden onclick="closeMoreMenu();confirmOwnProviderFromMenu()">Use my provider</button>
@@ -4384,6 +4389,12 @@ var telemetryConsentAcknowledged = false;
 // later state push cannot bring the question back.
 var currentAskShareSessions = false;
 var shareSessionsAnswered = false;
+// The lasting control (More menu, /share). The editor reports the account's
+// confirmed choice: 'on', 'off', 'blocked' (turned off for this project or
+// machine) or '' (signed out or not confirmed yet: no control is shown).
+// shareSessionsManage is true while the screen is open from that control.
+var currentShareSessionsState = '';
+var shareSessionsManage = false;
 // ── Tab state ──
 let tabs = [];       // [{id, sessionId, title}]
 let activeTabId = null;
@@ -7697,12 +7708,13 @@ function updateWelcome() {
 	}
 }
 
-window.onInitialState = function(bpPath, serverRunning, hasApiKey, modelDisplay, thinkingMode, thinkingDisplay, thinkingBudget, effortLevel, hasSession, email, telemetryConsentKnown, telemetryConsented, askShareSessions) {
+window.onInitialState = function(bpPath, serverRunning, hasApiKey, modelDisplay, thinkingMode, thinkingDisplay, thinkingBudget, effortLevel, hasSession, email, telemetryConsentKnown, telemetryConsented, askShareSessions, shareSessionsState) {
 	// Telemetry-consent gate state (server-confirmed). Kept before
 	// applyLoginState so the consent notice reflects truth on the first call.
 	currentTelemetryConsentKnown = !!telemetryConsentKnown;
 	currentTelemetryConsented = !!telemetryConsented;
 	currentAskShareSessions = !!askShareSessions;
+	currentShareSessionsState = ['on', 'off', 'blocked'].indexOf(shareSessionsState) >= 0 ? shareSessionsState : '';
 	// Blueprint
 	activeBlueprintPath = bpPath || '';
 	updateBlueprintPill();
@@ -7964,6 +7976,7 @@ const COMMANDS = [
 	{ name: '/logout',  description: 'Sign out of your Kismet account' },
 	{ name: '/model',   description: 'Switch model (opus, sonnet, haiku, sol, gemini, deepseek, glm, ...)' },
 	{ name: '/provider', description: 'List providers, or use one: /provider <id> [model] [base-url]' },
+	{ name: '/share',   description: 'Turn sharing your sessions with Kismet on or off' },
 	{ name: '/status',  description: 'Show server, blueprint, and model info' },
 	{ name: '/update',  description: 'Check for a new version of the Kismet plugin' },
 ];
@@ -8107,6 +8120,10 @@ function executeCommand(cmd) {
 
 		case '/logout':
 			kismetSignOut();
+			break;
+
+		case '/share':
+			openShareSessions();
 			break;
 
 		case '/keys':
@@ -8376,6 +8393,7 @@ let kismetVerificationUrl = '';
 function applyLoginState(hasSession, hasApiKey, email) {
 	currentHasSession = !!hasSession;
 	currentEmail = email || '';
+	if (!currentHasSession) shareSessionsManage = false;
 
 	// Stop any in-flight poll if state changed externally
 	if (kismetPollInterval && currentHasSession) {
@@ -8408,8 +8426,10 @@ function applyLoginState(hasSession, hasApiKey, email) {
 		loginStateKismet.style.display = 'none';
 		if (loginStateTelemetry) loginStateTelemetry.style.display = 'flex';
 		loginPrompt.classList.add('visible');
-	} else if (currentHasSession && currentAskShareSessions && !shareSessionsAnswered) {
+	} else if (currentHasSession && ((currentAskShareSessions && !shareSessionsAnswered) || shareSessionsManage)) {
 		// Signed in and never asked: ask once, after the telemetry notice.
+		// The same screen is opened on request from the More menu or /share.
+		renderShareScreen();
 		loginStateKismet.style.display = 'none';
 		if (loginStateTelemetry) loginStateTelemetry.style.display = 'none';
 		if (loginStateShare) loginStateShare.style.display = 'flex';
@@ -8471,23 +8491,65 @@ window.onTelemetryConsentResult = function(ok) {
 // "Not now" is not consent and always closes the question at once; if it could
 // not be recorded, the question simply returns on a later launch.
 function setShareButtonsDisabled(disabled) {
-	['kismet-share-yes-btn', 'kismet-share-no-btn'].forEach(function(id) {
+	['kismet-share-yes-btn', 'kismet-share-no-btn', 'kismet-share-stop-btn', 'kismet-share-keep-btn'].forEach(function(id) {
 		const btn = document.getElementById(id);
 		if (btn) btn.disabled = disabled;
 	});
+}
+// The screen has two forms. Asking (never answered, or sharing is off):
+// "Share sessions" / "Not now". Already sharing: "Stop sharing" / "Keep sharing".
+function renderShareScreen() {
+	const sharing = shareSessionsManage && currentShareSessionsState === 'on';
+	const title = document.getElementById('kismet-share-title');
+	if (title) title.textContent = sharing ? 'You are sharing sessions with Kismet' : 'Share your sessions with Kismet?';
+	[['kismet-share-yes-btn', !sharing], ['kismet-share-no-btn', !sharing],
+	 ['kismet-share-stop-btn', sharing], ['kismet-share-keep-btn', sharing]].forEach(function(pair) {
+		const btn = document.getElementById(pair[0]);
+		if (btn) btn.style.display = pair[1] ? '' : 'none';
+	});
+}
+// Opens the screen on request, whatever was answered before.
+function openShareSessions() {
+	if (!currentHasSession) { addStatusMessage('Sign in to Kismet to share sessions.'); return; }
+	if (currentShareSessionsState === 'blocked') {
+		addStatusMessage('Session sharing is turned off for this project.');
+		return;
+	}
+	if (currentShareSessionsState === '') {
+		addStatusMessage('Could not reach your Kismet account yet. Try again in a moment.');
+		return;
+	}
+	const err = document.getElementById('kismet-share-error');
+	if (err) err.textContent = '';
+	shareSessionsManage = true;
+	applyLoginState(currentHasSession, false, currentEmail);
+}
+function closeShareScreen() {
+	shareSessionsAnswered = true;
+	shareSessionsManage = false;
+	applyLoginState(currentHasSession, false, currentEmail);
+}
+function shareSaveError(action) {
+	return action === 'opt_out'
+		? 'Could not save your choice. You are still sharing; try again.'
+		: 'Could not save your choice. Try again, or choose Not now.';
 }
 function answerShareSessions(action) {
 	const err = document.getElementById('kismet-share-error');
 	if (err) err.textContent = '';
 	const bridge = window.ue && window.ue.kismetai;
-	if (action !== 'opt_in') {
-		shareSessionsAnswered = true;
-		applyLoginState(currentHasSession, false, currentEmail);
-		if (bridge && bridge.setsharesessionschoice) bridge.setsharesessionschoice(action);
+	if (action === 'keep') { closeShareScreen(); return; }
+	if (action === 'not_now') {
+		// Opened on request, the question is already settled: just close.
+		const settled = shareSessionsManage;
+		closeShareScreen();
+		if (!settled && bridge && bridge.setsharesessionschoice) bridge.setsharesessionschoice(action);
 		return;
 	}
+	// Turning sharing on or off waits for the server, so the screen never
+	// claims a state the account does not have.
 	if (!bridge || !bridge.setsharesessionschoice) {
-		if (err) err.textContent = 'Could not save your choice. Try again, or choose Not now.';
+		if (err) err.textContent = shareSaveError(action);
 		return;
 	}
 	setShareButtonsDisabled(true);
@@ -8495,14 +8557,20 @@ function answerShareSessions(action) {
 }
 window.onShareSessionsResult = function(ok, action) {
 	setShareButtonsDisabled(false);
-	if (action !== 'opt_in') return;
+	if (action !== 'opt_in' && action !== 'opt_out') return;
 	if (ok) {
-		shareSessionsAnswered = true;
-		applyLoginState(currentHasSession, false, currentEmail);
+		const requested = shareSessionsManage;
+		currentShareSessionsState = action === 'opt_in' ? 'on' : 'off';
+		closeShareScreen();
+		if (action === 'opt_out') {
+			addStatusMessage('Session sharing is off. Sessions already shared stay until you delete them in your account settings.');
+		} else if (requested) {
+			addStatusMessage('Session sharing is on.');
+		}
 		return;
 	}
 	const err = document.getElementById('kismet-share-error');
-	if (err) err.textContent = 'Could not save your choice. Try again, or choose Not now.';
+	if (err) err.textContent = shareSaveError(action);
 };
 
 // ── Nudge cards ──
@@ -8764,6 +8832,12 @@ function updateSessionFooter() {
 	if (account) account.textContent = currentHasSession ? 'Signed in as ' + (currentEmail || '(unknown)') : '';
 	if (signIn) signIn.style.display = currentHasSession ? 'none' : '';
 	if (signOut) signOut.style.display = currentHasSession ? '' : 'none';
+	const share = document.getElementById('more-share');
+	if (share) {
+		const state = currentHasSession ? currentShareSessionsState : '';
+		share.style.display = state ? '' : 'none';
+		share.textContent = 'Share sessions: ' + (state === 'on' ? 'On' : state === 'blocked' ? 'Off for this project' : 'Off');
+	}
 	const hint = document.getElementById('account-hint');
 	if (hint) hint.classList.toggle('visible', !currentHasSession && accountAsked && !accountHintDismissed);
 }

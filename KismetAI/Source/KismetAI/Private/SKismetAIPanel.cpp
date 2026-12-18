@@ -457,7 +457,7 @@ void SKismetAIPanel::PushInitialState()
 	// it was never answered and the project allows sharing.
 	const bool bAskShareSessions = KismetAIAuth::ShouldAskShareSessions();
 	ExecuteJavascriptSafe(FString::Printf(
-		TEXT("window.onInitialState && window.onInitialState('%s', %s, %s, '%s', '%s', '%s', %d, '%s', %s, '%s', %s, %s, %s)"),
+		TEXT("window.onInitialState && window.onInitialState('%s', %s, %s, '%s', '%s', '%s', %d, '%s', %s, '%s', %s, %s, %s, '%s')"),
 		*ActiveBlueprintPath.Replace(TEXT("'"), TEXT("\\'")),
 		FKismetAIModule::Get().IsHttpServerRunning() ? TEXT("true") : TEXT("false"),
 		bHasApiKey ? TEXT("true") : TEXT("false"),
@@ -470,7 +470,9 @@ void SKismetAIPanel::PushInitialState()
 		*SessionEmail.Replace(TEXT("'"), TEXT("\\'")),
 		bConsentKnown ? TEXT("true") : TEXT("false"),
 		bConsented ? TEXT("true") : TEXT("false"),
-		bAskShareSessions ? TEXT("true") : TEXT("false")));
+		bAskShareSessions ? TEXT("true") : TEXT("false"),
+		// "on" / "off" / "blocked" / "": fixed words, nothing to escape.
+		*KismetAIAuth::GetShareSessionsControlState()));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

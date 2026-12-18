@@ -648,6 +648,19 @@ bool KismetAIAuth::ShouldAskShareSessions()
 		&& IsShareSessionsAllowedHere();
 }
 
+FString KismetAIAuth::GetShareSessionsControlState()
+{
+	if (!HasSession() || !GShareKnown)
+	{
+		return FString();
+	}
+	if (!IsShareSessionsAllowedHere())
+	{
+		return TEXT("blocked");
+	}
+	return GShareOptedIn ? TEXT("on") : TEXT("off");
+}
+
 void KismetAIAuth::SetShareSessionsChoice(const FString& Action, FConsentCallback OnComplete)
 {
 	const bool bOptIn = Action == TEXT("opt_in");

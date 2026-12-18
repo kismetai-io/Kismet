@@ -68,6 +68,7 @@ bool FShareSessionsQuestionGate::RunTest(const FString&)
 	SignIn();
 	TestFalse(TEXT("state unknown before the first /me"), KismetAIAuth::IsShareSessionsStateKnown());
 	TestFalse(TEXT("never asked on an unknown state"), KismetAIAuth::ShouldAskShareSessions());
+	TestEqual(TEXT("no control on an unknown state"), KismetAIAuth::GetShareSessionsControlState(), FString());
 
 	// An older server sends no share_sessions object: still unknown.
 	TestFalse(TEXT("response without the object is not applied"),
@@ -79,11 +80,13 @@ bool FShareSessionsQuestionGate::RunTest(const FString&)
 	TestTrue(TEXT("response applied"), KismetAIAuth::ApplyShareSessionsState(MeResponse(false, false)));
 	TestTrue(TEXT("asked once confirmed unanswered"), KismetAIAuth::ShouldAskShareSessions());
 	TestFalse(TEXT("not opted in"), KismetAIAuth::IsShareSessionsOptedIn());
+	TestEqual(TEXT("control shows off"), KismetAIAuth::GetShareSessionsControlState(), FString(TEXT("off")));
 
 	// The project switch (through the resolver the module installs).
 	Settings->bAllowSessionSharing = false;
 	TestFalse(TEXT("project switch off: sharing not allowed"), KismetAIAuth::IsShareSessionsAllowedHere());
 	TestFalse(TEXT("project switch off: not asked"), KismetAIAuth::ShouldAskShareSessions());
+	TestEqual(TEXT("project switch off: control is blocked"), KismetAIAuth::GetShareSessionsControlState(), FString(TEXT("blocked")));
 	TestTrue(TEXT("project switch off: opt-in refused without a request"), RefusedWithoutRequest(TEXT("opt_in")));
 	TestFalse(TEXT("refused opt-in is not consent"), KismetAIAuth::IsShareSessionsOptedIn());
 	Settings->bAllowSessionSharing = true;
@@ -105,6 +108,11 @@ bool FShareSessionsQuestionGate::RunTest(const FString&)
 	KismetAIAuth::ApplyShareSessionsState(MeResponse(true, true));
 	TestFalse(TEXT("already sharing: not asked"), KismetAIAuth::ShouldAskShareSessions());
 	TestTrue(TEXT("opted in mirrored"), KismetAIAuth::IsShareSessionsOptedIn());
+	TestEqual(TEXT("control shows on"), KismetAIAuth::GetShareSessionsControlState(), FString(TEXT("on")));
+	Settings->bAllowSessionSharing = false;
+	TestEqual(TEXT("sharing account in a project that turned it off: blocked"),
+		KismetAIAuth::GetShareSessionsControlState(), FString(TEXT("blocked")));
+	Settings->bAllowSessionSharing = true;
 
 	// The state belongs to the account: signing out forgets it.
 	KismetAIAuth::ApplyShareSessionsState(MeResponse(false, false));
@@ -112,6 +120,7 @@ bool FShareSessionsQuestionGate::RunTest(const FString&)
 	TestFalse(TEXT("unknown after sign-out"), KismetAIAuth::IsShareSessionsStateKnown());
 	TestFalse(TEXT("opt-in forgotten after sign-out"), KismetAIAuth::IsShareSessionsOptedIn());
 	TestFalse(TEXT("signed out: not asked"), KismetAIAuth::ShouldAskShareSessions());
+	TestEqual(TEXT("signed out: no control"), KismetAIAuth::GetShareSessionsControlState(), FString());
 
 	// Signed out, or an unknown action: refused before any request.
 	TestTrue(TEXT("signed out: opt-in refused"), RefusedWithoutRequest(TEXT("opt_in")));

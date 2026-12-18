@@ -144,6 +144,12 @@ namespace KismetAIAuth
 	// here.
 	KISMETAIRUNTIME_API bool ShouldAskShareSessions();
 
+	// What the panel's lasting "Share sessions" control shows: "on" or "off"
+	// once the server has confirmed the account's choice, "blocked" when the
+	// project or the environment turned sharing off, and empty (no control)
+	// when signed out or before the first confirmation.
+	KISMETAIRUNTIME_API FString GetShareSessionsControlState();
+
 	// POST /auth/plugin/share-sessions with {"action": Action,
 	// "consent_version": ...}, where Action is "opt_in", "opt_out" or
 	// "not_now". Requires a local session bearer. OnComplete(true) on a 2xx,
