@@ -98,6 +98,7 @@ namespace
 			Add(TEXT("compile_blueprint"),     TREF(DoCompileBlueprint));
 			Add(TEXT("edit_blueprint"),        TREF(DoEditGraph));
 			Add(TEXT("insert_node"),           TREF(DoInsertNode));
+			Add(TEXT("patch_blueprint"),       TREF(DoPatchBlueprint));
 			Add(TEXT("layout_graph"),          TREF(DoLayoutGraph));
 			Add(TEXT("manage_blueprint"),      TREF(DoManageBlueprint));
 			Add(TEXT("manage_components"),     TREF(DoManageComponents));
@@ -108,6 +109,7 @@ namespace
 			Add(TEXT("compile_material"),                TREF(DoCompileMaterial));
 			Add(TEXT("create_material_expression"),      TREF(DoCreateMaterialExpression));
 			Add(TEXT("edit_material"),                   TREF(DoEditMaterial));
+			Add(TEXT("patch_material"),                  TREF(DoPatchMaterial));
 			Add(TEXT("create_material_instance"),        TREF(DoCreateMaterialInstance));
 			Add(TEXT("set_material_instance_parameter"), TREF(DoSetMaterialInstanceParameter));
 			Add(TEXT("manage_material"),                 TREF(DoManageMaterial));

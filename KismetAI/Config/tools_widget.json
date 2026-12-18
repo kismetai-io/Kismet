@@ -24,7 +24,7 @@
     "input_schema": {
       "type": "object",
       "properties": {
-        "expected_revision": {"type": "string", "description": "Copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
+        "expected_revision": {"type": "string", "description": "Optional. The Kismet agent tracks the latest revision and checks it when this is left out; other clients should copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
         "widget": { "type": "string", "description": "Asset path of the Widget Blueprint to edit." },
         "operations": {
           "type": "array",

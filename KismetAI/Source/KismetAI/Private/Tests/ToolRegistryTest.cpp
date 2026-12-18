@@ -28,7 +28,7 @@ namespace
 	// --- the shipped tables, verbatim ------------------------------------
 
 	const TCHAR* const OldMutationTools[] = {
-		TEXT("write_blueprint"), TEXT("edit_blueprint"), TEXT("insert_node"),
+		TEXT("write_blueprint"), TEXT("edit_blueprint"), TEXT("insert_node"), TEXT("patch_blueprint"),
 		TEXT("manage_blueprint"), TEXT("manage_components"), TEXT("manage_state_machine"),
 		TEXT("create_asset"), TEXT("manage_asset"), TEXT("manage_animation"),
 		TEXT("edit_widget"),
@@ -266,7 +266,7 @@ bool FRegistry_DiscoveryCategoryParity::RunTest(const FString& Parameters)
 		{ TEXT("search_nodes"), TEXT("inspect_class") });
 	CheckCategory(TEXT("material_tools"),
 		{ TEXT("read_material"), TEXT("create_material_expression"), TEXT("edit_material"),
-		  TEXT("compile_material"), TEXT("create_material_instance"),
+		  TEXT("patch_material"), TEXT("compile_material"), TEXT("create_material_instance"),
 		  TEXT("set_material_instance_parameter"), TEXT("manage_material") });
 	CheckCategory(TEXT("widget_tools"),
 		{ TEXT("read_widget"), TEXT("edit_widget") });

@@ -71,6 +71,12 @@ namespace
 				D.bIsMutation = true;
 			}
 			{
+				FKismetAIToolDefinition& D = B.Add(TEXT("patch_blueprint"), EToolCapability::AssetMutate, true);
+				D.Validate = &FKismetAIValidation::ValidatePatchBlueprint;
+				D.bIsMutation = true;
+				D.MaxResultChars = 12000;
+			}
+			{
 				FKismetAIToolDefinition& D = B.Add(TEXT("search_assets"), EToolCapability::Inspect, true);
 				D.Validate = &FKismetAIValidation::ValidateSearchAssets;
 				D.bIsIdempotentRead = true;
@@ -186,6 +192,11 @@ namespace
 			{
 				FKismetAIToolDefinition& D = B.Add(TEXT("edit_material"), EToolCapability::AssetMutate, false);
 				D.Validate = &FKismetAIValidation::ValidateEditMaterial;
+				D.DiscoveryCategories = { TEXT("material_tools") };
+			}
+			{
+				FKismetAIToolDefinition& D = B.Add(TEXT("patch_material"), EToolCapability::AssetMutate, false);
+				D.Validate = &FKismetAIValidation::ValidatePatchMaterial;
 				D.DiscoveryCategories = { TEXT("material_tools") };
 			}
 			// AssetMutate for the same reason as compile_blueprint.
@@ -315,7 +326,7 @@ const TCHAR* FKismetAIToolRegistry::RevisionTargetField(const FString& ToolName)
 {
 	static const TSet<FString> BlueprintTools = {
 		TEXT("read_blueprint"), TEXT("write_blueprint"), TEXT("edit_blueprint"),
-		TEXT("insert_node"), TEXT("layout_graph"), TEXT("compile_blueprint"),
+		TEXT("insert_node"), TEXT("patch_blueprint"), TEXT("layout_graph"), TEXT("compile_blueprint"),
 		TEXT("manage_blueprint"), TEXT("manage_components"), TEXT("manage_state_machine")
 	};
 	if (BlueprintTools.Contains(ToolName)) return TEXT("blueprint");

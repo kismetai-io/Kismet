@@ -855,3 +855,75 @@ bool FLoop_ReadOnlyDoesNotOutliveItsRun::RunTest(const FString& Parameters)
 		History.Contains(TEXT("</run_mode>\\n\\nApply the changes")));
 	return true;
 }
+
+// A domain's rules are not in the system prompt: loading its tools must deliver
+// them whole, and every request of the session must share one cache key.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoop_DomainGuides, "KismetAI.AgentLoop.DomainGuidesArriveWithTools", LoopTestFlags)
+bool FLoop_DomainGuides::RunTest(const FString& Parameters)
+{
+	struct FCase { const TCHAR* Request; const TCHAR* Start; const TCHAR* End; };
+	for (const FCase& Case : {
+		FCase{ TEXT("material_tools"), TEXT("Default to Material Instances"), TEXT("don't ask them to close or reopen the editor") },
+		FCase{ TEXT("edit_widget"), TEXT("K2Node_ComponentBoundEvent"), TEXT("then wire it with the standard graph tools") },
+		FCase{ TEXT("manage_state_machine"), TEXT("bCanEnterTransition"), TEXT("Compile and verify anim BPs") },
+		FCase{ TEXT("project_tools"), nullptr, nullptr } })
+	{
+		TSharedPtr<FJsonObject> Args = MakeShared<FJsonObject>();
+		Args->SetStringField(TEXT("tool_name"), Case.Request);
+		FScriptedModelClient Model({ MakeToolTurn(TEXT("load"), TEXT("discover_tools"), Args), MakeTextTurn(TEXT("Done.")) });
+		FScriptedToolInvoker Tools;
+		FEventRecorder Rec;
+		FKismetAIAgent Agent(Tools, Model, MakeTestConfig());
+		Agent.RunTask(TEXT("load tools"), Rec.MakeCallback());
+		if (!TestTrue(TEXT("two requests"), Model.GetRequests().Num() >= 2)) return false;
+		const FCapturedRequest& First = Model.GetRequests()[0];
+		const FCapturedRequest& Second = Model.GetRequests()[1];
+		FString Result;
+		for (const FAgentMessage& Message : KismetAIAgentCodec::FromAnthropicArray(Second.Messages))
+		{
+			for (const FAgentContentPart& Part : Message.Parts)
+			{
+				if (Part.Type == EAgentPartType::ToolResult) Result += Part.ToolResultContent;
+			}
+		}
+		if (Case.Start)
+		{
+			TestFalse(FString::Printf(TEXT("%s: guide is not in the system prompt"), Case.Request), First.SystemPrompt.Contains(Case.Start));
+			TestTrue(FString::Printf(TEXT("%s: guide start delivered"), Case.Request), Result.Contains(Case.Start));
+			TestTrue(FString::Printf(TEXT("%s: guide end delivered"), Case.Request), Result.Contains(Case.End));
+		}
+		else
+		{
+			TestFalse(TEXT("unrelated tools load no guide"), Result.Contains(TEXT("\"guide\"")));
+		}
+		TestFalse(TEXT("cache key set"), First.PromptCacheKey.IsEmpty());
+		TestEqual(TEXT("cache key is stable"), Second.PromptCacheKey, First.PromptCacheKey);
+	}
+	return true;
+}
+
+// Every optional insert_node argument the schema offers reaches the handler.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLoop_InsertNodeArguments, "KismetAI.AgentLoop.InsertNodeForwardsWiring", LoopTestFlags)
+bool FLoop_InsertNodeArguments::RunTest(const FString& Parameters)
+{
+	TSharedPtr<FJsonObject> To = MakeShared<FJsonObject>();
+	To->SetStringField(TEXT("node"), TEXT("K2Node_CallFunction_0"));
+	To->SetStringField(TEXT("pin"), TEXT("ScaleValue"));
+	TSharedPtr<FJsonObject> Args = InsertArgs(TEXT("/Game/BP"), TEXT("Subtract"));
+	Args->SetObjectField(TEXT("connect_to"), To);
+	Args->SetStringField(TEXT("node_class"), TEXT("K2Node_PromotableOperator"));
+	Args->SetBoolField(TEXT("auto_layout"), true);
+	FScriptedModelClient Model({ MakeToolTurn(TEXT("insert"), TEXT("insert_node"), Args), MakeTextTurn(TEXT("Done.")) });
+	FScriptedToolInvoker Tools;
+	FEventRecorder Rec;
+	FKismetAIAgent Agent(Tools, Model, MakeTestConfig());
+	Agent.RunTask(TEXT("insert"), Rec.MakeCallback());
+	if (!TestTrue(TEXT("handler reached"), Tools.ArgsLog.Num() > 0)) return false;
+	const TSharedPtr<FJsonObject>& Sent = Tools.ArgsLog[0];
+	const TSharedPtr<FJsonObject>* SentTo = nullptr;
+	TestTrue(TEXT("connect_to forwarded"), Sent->TryGetObjectField(TEXT("connect_to"), SentTo)
+		&& (*SentTo)->GetStringField(TEXT("pin")) == TEXT("ScaleValue"));
+	TestEqual(TEXT("node_class forwarded"), Sent->GetStringField(TEXT("node_class")), FString(TEXT("K2Node_PromotableOperator")));
+	TestTrue(TEXT("auto_layout forwarded"), Sent->GetBoolField(TEXT("auto_layout")));
+	return true;
+}

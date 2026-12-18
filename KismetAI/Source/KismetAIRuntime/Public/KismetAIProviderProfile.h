@@ -73,6 +73,8 @@ struct KISMETAIRUNTIME_API FKismetAIProviderProfile
 	// token is this profile's credential; a profile may also take a key.
 	EKismetAISignInFlow SignIn = EKismetAISignInFlow::None;
 	FString ResponsesPath;              // openai_responses only: path after the base URL; empty = /v1/responses
+	bool bPromptCacheKey = false;       // openai_responses only: send prompt_cache_key, one key per session
+	bool bSystemPromptAsMessage = false; // openai_responses only: send the system prompt as the first input message
 	bool bResponsesStateless = false;   // openai_responses only: send store:false and ask for encrypted reasoning
 
 	// Model list endpoint (KismetAIModelDiscovery). "{base}" and "{origin}" are

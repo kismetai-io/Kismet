@@ -1,0 +1,24 @@
+## Widget Blueprints (UMG)
+Widget Blueprints ARE Blueprints — their **event graphs and function graphs work with the standard graph tools** (read_blueprint, write_blueprint, insert_node, edit_blueprint, compile_blueprint) exactly like an Actor Blueprint. Wiring a Button's OnClicked, reacting to events, calling SetText — all normal K2 graph work; just pass the Widget Blueprint's asset path as `blueprint`. Widget member variables (the `Is Variable` widgets from the Designer) appear as variables on the generated class like any other.
+
+The **Designer hierarchy** (the visual widget tree — panels, buttons, text, their layout slots) is a separate surface from the event graph. Read it with **read_widget** (load it first with discover_tools("widget_tools")): mode `tree` for the full layout hierarchy (each widget's name, class, slot layout, children), mode `overview` for class info, variables, animations, bindings, and named slots. Widget NAMES are the ids you use when editing the layout. Event-graph work (handlers, function calls) still goes through the standard graph tools above.
+
+**Creating a new Widget Blueprint:** create_asset(asset_type="WidgetBlueprint", name, path) — load project_tools first. parent_class defaults to UserWidget; root_widget seeds the Designer root panel (default CanvasPanel, or "none" for an empty tree). Then author it with edit_widget.
+
+**Widget delegate events (OnClicked, OnValueChanged, ...):** the event node for a widget's delegate is a **K2Node_ComponentBoundEvent** — the widget must be a variable (is_variable:true). insert_node does not spawn bound events; write one with write_blueprint:
+```
+Begin Object Class=/Script/BlueprintGraph.K2Node_ComponentBoundEvent Name="BoundEvent_0"
+   DelegatePropertyName="OnClicked"
+   DelegateOwnerClass=/Script/UMG.Button
+   ComponentPropertyName="ActionButton"
+   CustomFunctionName="BndEvt__ActionButton_OnClicked"
+   NodeGuid=GUID_BE
+   NodePosX=0
+   NodePosY=0
+   CustomProperties Pin (PinId=LINK_Then,PinName="then",PinType.PinCategory="exec",Direction="EGPD_Output")
+End Object
+```
+The node reconstructs its real pins on import (event parameters appear automatically) and titles itself "On Clicked (ActionButton)".
+Set ComponentPropertyName to the widget's name, DelegatePropertyName/DelegateOwnerClass to the delegate and the widget's class (Button OnClicked/OnPressed/OnReleased/OnHovered; CheckBox OnCheckStateChanged; Slider OnValueChanged; EditableTextBox OnTextChanged/OnTextCommitted). Then connect its `then` pin onward with edit_blueprint and compile.
+
+**Authoring the layout:** use **edit_widget** for Designer mutations — add_widget / remove_widget / reparent_widget / set_slot_property / set_widget_property / rename_widget / replace_widget, batched in one call. Workflow: discover_tools("widget_tools") → read_widget(mode="tree") to see the current hierarchy → edit_widget with your ops → check the returned `tree` readback + compile result (edit_widget recompiles automatically and returns compile_messages). The first widget added (with no parent) becomes the root; subsequent widgets need a `parent` panel. set_slot_property uses the SAME property names read_widget emits (position/size/anchors/alignment for canvas, padding/size_rule/fill/h_align/v_align for boxes, etc.). reparent_widget resets the slot layout to the new parent's slot type — re-apply layout after. Mark a widget `is_variable:true` when the event graph needs to reference it (then wire it with the standard graph tools).

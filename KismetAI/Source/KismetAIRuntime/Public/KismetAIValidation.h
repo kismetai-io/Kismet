@@ -89,6 +89,12 @@ public:
 	// Validate insert_node arguments
 	static FValidationResult ValidateInsertNode(const TSharedPtr<FJsonObject>& Args);
 
+	// Validate patch_blueprint arguments
+	static FValidationResult ValidatePatchBlueprint(const TSharedPtr<FJsonObject>& Args);
+
+	// Validate patch_material arguments
+	static FValidationResult ValidatePatchMaterial(const TSharedPtr<FJsonObject>& Args);
+
 	// Validate read_source arguments
 	static FValidationResult ValidateReadSource(const TSharedPtr<FJsonObject>& Args);
 
