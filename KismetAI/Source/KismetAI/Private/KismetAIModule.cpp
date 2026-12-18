@@ -556,6 +556,7 @@ void FKismetAIModule::StartupModule()
 		AgentConfig.ApiBaseUrl = AnthropicBase;
 		AgentConfig.ApiBaseUrl.RemoveFromEnd(TEXT("/"));
 	}
+	AgentConfigBeforeSettings = AgentConfig;
 	LoadSettings();
 
 	// Model lists: refresh each provider's Models API and discover local models
@@ -2262,6 +2263,28 @@ void FKismetAIModule::SetCheckpointRootForTests(const FString& Root)
 {
 	check(IsInGameThread());
 	Checkpoints = MakeUnique<FKismetAICheckpointStore>(Root);
+}
+
+void FKismetAIModule::SetSettingsIsolatedForTests(bool bIsolated)
+{
+	check(IsInGameThread());
+	if (bIsolated == AgentConfigOutsideIsolation.IsSet())
+	{
+		return;
+	}
+	if (bIsolated)
+	{
+		// LoadSettings only overwrites the fields a settings file names, so start
+		// from the pre-settings config, not from whatever the user's file left.
+		AgentConfigOutsideIsolation = AgentConfig;
+		AgentConfig = AgentConfigBeforeSettings;
+		LoadSettings();
+	}
+	else
+	{
+		AgentConfig = MoveTemp(AgentConfigOutsideIsolation.GetValue());
+		AgentConfigOutsideIsolation.Reset();
+	}
 }
 
 FString FKismetAIModule::GetDiffRunId(const FString& SessionId) const
