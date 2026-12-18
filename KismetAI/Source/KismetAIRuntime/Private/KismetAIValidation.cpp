@@ -681,6 +681,132 @@ FValidationResult FKismetAIValidation::ValidateInsertNode(const TSharedPtr<FJson
 	return Result;
 }
 
+FValidationResult FKismetAIValidation::ValidatePatchBlueprint(const TSharedPtr<FJsonObject>& Args)
+{
+	FValidationResult Result;
+
+	if (!Args.IsValid())
+	{
+		Result.AddError(TEXT("arguments"), TEXT("Arguments object is null"));
+		return Result;
+	}
+	if (!Args->HasField(TEXT("blueprint")) || Args->GetStringField(TEXT("blueprint")).IsEmpty())
+	{
+		Result.AddError(TEXT("blueprint"), TEXT("'blueprint' is required and must be non-empty"));
+	}
+
+	const TArray<TSharedPtr<FJsonValue>>* Nodes = nullptr;
+	const TArray<TSharedPtr<FJsonValue>>* Connections = nullptr;
+	const bool bHasNodes = Args->TryGetArrayField(TEXT("nodes"), Nodes) && Nodes && Nodes->Num() > 0;
+	const bool bHasConnections = Args->TryGetArrayField(TEXT("connections"), Connections) && Connections && Connections->Num() > 0;
+	if (!bHasNodes && !bHasConnections)
+	{
+		Result.AddError(TEXT("nodes"), TEXT("Give at least one entry in 'nodes' or 'connections'"));
+		return Result;
+	}
+
+	TSet<FString> Ids;
+	for (int32 Index = 0; bHasNodes && Index < Nodes->Num(); ++Index)
+	{
+		const FString Field = FString::Printf(TEXT("nodes[%d]"), Index);
+		const TSharedPtr<FJsonObject> Node = (*Nodes)[Index].IsValid() ? (*Nodes)[Index]->AsObject() : nullptr;
+		FString Id;
+		FString Menu;
+		if (!Node.IsValid() || !Node->TryGetStringField(TEXT("id"), Id) || Id.IsEmpty() || Id.Contains(TEXT(".")))
+		{
+			Result.AddError(Field, TEXT("each node needs an 'id': your own short label for it, without dots"));
+			continue;
+		}
+		if (Ids.Contains(Id))
+		{
+			Result.AddError(Field, FString::Printf(TEXT("id '%s' is used twice; every node needs its own id"), *Id));
+		}
+		Ids.Add(Id);
+		if (!Node->TryGetStringField(TEXT("node"), Menu) || Menu.IsEmpty())
+		{
+			Result.AddError(Field, TEXT("each node needs 'node': its menu name, e.g. \"Print String\""));
+		}
+	}
+	for (int32 Index = 0; bHasConnections && Index < Connections->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Wire = (*Connections)[Index].IsValid() ? (*Connections)[Index]->AsObject() : nullptr;
+		FString From;
+		FString To;
+		if (!Wire.IsValid() || !Wire->TryGetStringField(TEXT("from"), From) || From.IsEmpty()
+			|| !Wire->TryGetStringField(TEXT("to"), To) || To.IsEmpty())
+		{
+			Result.AddError(FString::Printf(TEXT("connections[%d]"), Index),
+				TEXT("each connection needs 'from' and 'to', written \"node.pin\" (node = an id from 'nodes' or an existing node name)"));
+		}
+	}
+
+	return Result;
+}
+
+FValidationResult FKismetAIValidation::ValidatePatchMaterial(const TSharedPtr<FJsonObject>& Args)
+{
+	FValidationResult Result;
+
+	if (!Args.IsValid())
+	{
+		Result.AddError(TEXT("arguments"), TEXT("Arguments object is null"));
+		return Result;
+	}
+	if (!Args->HasField(TEXT("material")) || Args->GetStringField(TEXT("material")).IsEmpty())
+	{
+		Result.AddError(TEXT("material"), TEXT("'material' is required and must be non-empty"));
+	}
+
+	const TArray<TSharedPtr<FJsonValue>>* Nodes = nullptr;
+	const TArray<TSharedPtr<FJsonValue>>* Connections = nullptr;
+	const bool bHasNodes = Args->TryGetArrayField(TEXT("nodes"), Nodes) && Nodes && Nodes->Num() > 0;
+	const bool bHasConnections = Args->TryGetArrayField(TEXT("connections"), Connections) && Connections && Connections->Num() > 0;
+	const bool bHasSettings = Args->HasField(TEXT("domain")) || Args->HasField(TEXT("blend_mode"))
+		|| Args->HasField(TEXT("shading_model")) || Args->HasField(TEXT("two_sided"));
+	if (!bHasNodes && !bHasConnections && !bHasSettings)
+	{
+		Result.AddError(TEXT("nodes"), TEXT("Give at least one setting, node or connection"));
+		return Result;
+	}
+
+	TSet<FString> Ids;
+	for (int32 Index = 0; bHasNodes && Index < Nodes->Num(); ++Index)
+	{
+		const FString Field = FString::Printf(TEXT("nodes[%d]"), Index);
+		const TSharedPtr<FJsonObject> Node = (*Nodes)[Index].IsValid() ? (*Nodes)[Index]->AsObject() : nullptr;
+		FString Id;
+		FString Menu;
+		if (!Node.IsValid() || !Node->TryGetStringField(TEXT("id"), Id) || Id.IsEmpty() || Id.Contains(TEXT(".")))
+		{
+			Result.AddError(Field, TEXT("each node needs an 'id': your own short label for it, without dots"));
+			continue;
+		}
+		if (Ids.Contains(Id))
+		{
+			Result.AddError(Field, FString::Printf(TEXT("id '%s' is used twice; every node needs its own id"), *Id));
+		}
+		Ids.Add(Id);
+		if (!Node->TryGetStringField(TEXT("node"), Menu) || Menu.IsEmpty())
+		{
+			Result.AddError(Field, TEXT("each node needs 'node': its expression type, e.g. \"Multiply\""));
+		}
+	}
+	for (int32 Index = 0; bHasConnections && Index < Connections->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Wire = (*Connections)[Index].IsValid() ? (*Connections)[Index]->AsObject() : nullptr;
+		FString From;
+		FString To;
+		if (!Wire.IsValid() || !Wire->TryGetStringField(TEXT("from"), From) || From.IsEmpty()
+			|| !Wire->TryGetStringField(TEXT("to"), To) || To.IsEmpty())
+		{
+			Result.AddError(FString::Printf(TEXT("connections[%d]"), Index),
+				TEXT("each connection needs 'from' and 'to', written \"node.pin\" (node = an id from 'nodes', an existing node id, or \"material\" for a root property)"));
+		}
+	}
+
+	return Result;
+}
+
 FValidationResult FKismetAIValidation::ValidateSearchNodes(const TSharedPtr<FJsonObject>& Args)
 {
 	FValidationResult Result;

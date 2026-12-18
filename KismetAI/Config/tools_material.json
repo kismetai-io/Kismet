@@ -65,6 +65,96 @@
     }
   },
   {
+    "name": "patch_material",
+    "description": "Build or extend a base material in ONE checked, all-or-nothing call: settings, new expression nodes, their values and their wires, then one compile and a save. The preferred way to author a material graph: it replaces manage_material + create_material_expression + edit_material + compile_material + a save.\n\nLabel each new node with your own id and wire by those ids. Existing nodes are referenced by their id from read_material. The material's own inputs are written \"material.<Property>\" (BaseColor, EmissiveColor, Roughness, Normal, Opacity, ...). For a UI material the editor's \"Final Color\" is material.EmissiveColor.\n\nThe change is kept ONLY when every setting, node, value and wire applied AND the compile reported no error. Otherwise everything is undone and verified, and the result lists every problem at once: fix the patch and resend it whole. dry_run=true runs the same checks and changes nothing.\n\nExample: a green UI material.\n{\"material\":\"/Game/UI/M_Reticle\",\"domain\":\"UI\",\"nodes\":[{\"id\":\"green\",\"node\":\"Constant3Vector\",\"properties\":{\"Constant\":[0,1,0]}}],\"connections\":[{\"from\":\"green\",\"to\":\"material.EmissiveColor\"}]}\n\nIt saves the material unless it is open in a Material Editor (then the change is live in that window). To change, unwire or delete existing nodes use edit_material.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "material": {
+          "type": "string",
+          "description": "Base material asset path, e.g. \"/Game/Materials/M_Rock\""
+        },
+        "domain": {
+          "type": "string",
+          "description": "Optional. Surface, UI, PostProcess, DeferredDecal, LightFunction."
+        },
+        "blend_mode": {
+          "type": "string",
+          "description": "Optional. Opaque, Masked, Translucent, Additive, Modulate."
+        },
+        "shading_model": {
+          "type": "string",
+          "description": "Optional. DefaultLit, Unlit, Subsurface, ClearCoat."
+        },
+        "two_sided": {
+          "type": "boolean",
+          "description": "Optional."
+        },
+        "nodes": {
+          "type": "array",
+          "description": "The expression nodes to add.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Your own label for this node, unique in the patch, no dots, not \"material\"."
+              },
+              "node": {
+                "type": "string",
+                "description": "Expression type by friendly name: Multiply, Add, Lerp, TextureSample, ScalarParameter, VectorParameter, Constant, Constant3Vector, Fresnel, Panner, TextureCoordinate."
+              },
+              "parameter_name": {
+                "type": "string",
+                "description": "Optional name, for parameter nodes only."
+              },
+              "properties": {
+                "type": "object",
+                "description": "Optional property values by name, e.g. {\"Constant\":[0,1,0]}, {\"DefaultValue\":0.5}, {\"R\":0.2}."
+              }
+            },
+            "required": [
+              "id",
+              "node"
+            ]
+          }
+        },
+        "connections": {
+          "type": "array",
+          "description": "The wires to make.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "description": "\"node\" or \"node.Output\" (R, G, B, A, RGB ...). node is an id from 'nodes' or an existing node id."
+              },
+              "to": {
+                "type": "string",
+                "description": "\"node.Input\" (A, B, Alpha, UVs ...; a single-input node needs no input name), or \"material.<Property>\" for a root input."
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ]
+          }
+        },
+        "dry_run": {
+          "type": "boolean",
+          "description": "Check the patch, including the compile, and change nothing. Default false."
+        },
+        "save": {
+          "type": "boolean",
+          "description": "Save the material to disk after applying. Default true."
+        }
+      },
+      "required": [
+        "material"
+      ]
+    }
+  },
+  {
     "name": "create_material_instance",
     "description": "Create a Material Instance Constant (MIC) — the PREFERRED way to make a material variant. Instead of authoring a new base material or duplicating one, create an instance of an existing parameterized material and override its parameters. Instances reuse the parent's compiled shader (nearly free), so studios keep a few master materials + many instances.\n\nReach for this first whenever the request is \"make a red version\", \"a rougher variant\", \"swap the texture\", etc. Only edit a base material's graph when no parameter exposes the needed change.\n\nAfter creating, use set_material_instance_parameter to override values (read_material mode='overview' on the parent lists the available parameter names).",
     "input_schema": {

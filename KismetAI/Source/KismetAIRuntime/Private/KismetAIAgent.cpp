@@ -182,6 +182,7 @@ FKismetAITurnContext FKismetAIAgent::MakeTurnContext(const FString& RunId, const
 	Turn.TurnIndex = TurnIndex;
 	Turn.TurnsRemaining = Config.MaxSteps - TurnIndex - 1;
 	Turn.Config = Config;
+	Turn.Config.PromptCacheKey = CurrentSessionId;
 	Turn.SystemPrompt = CachedSystemPrompt;
 	TSharedPtr<FJsonObject> Schemas = MakeShared<FJsonObject>();
 	Schemas->SetArrayField(TEXT("tools"), ActiveToolsArray);
@@ -274,6 +275,24 @@ bool FKismetAIAgent::SubmitAnswer(const FString& QuestionId, const FString& Answ
 // Config loading
 // ─────────────────────────────────────────────────────────────────────────────
 
+void FKismetAIAgent::AddDomainGuide(const FString& Requested, const TSharedPtr<FJsonObject>& Result) const
+{
+	auto In = [&Requested](const TCHAR* Category)
+	{
+		return Requested == Category || FKismetAIToolRegistry::GetNamesInCategory(Category).Contains(Requested);
+	};
+	const TCHAR* Domain = In(TEXT("material_tools")) ? TEXT("materials")
+		: In(TEXT("widget_tools")) ? TEXT("widgets")
+		// Not for the whole blueprint_tools or project_tools category: most of
+		// those loads have nothing to do with animation.
+		: Requested == TEXT("manage_state_machine") || Requested == TEXT("manage_animation") ? TEXT("animation")
+		: nullptr;
+	if (const FString* Guide = Domain ? CachedDomainGuides.Find(Domain) : nullptr)
+	{
+		Result->SetStringField(TEXT("guide"), *Guide);
+	}
+}
+
 void FKismetAIAgent::LoadConfigFiles()
 {
 	if (bConfigLoaded) return;
@@ -294,6 +313,21 @@ void FKismetAIAgent::LoadConfigFiles()
 		KISMETAI_LOG(LogKismetAIAgent, Error, TEXT("Failed to load system prompt from %s"), *PromptPath);
 	}
 
+	// Domain guides, returned by discover_tools instead of sent on every request
+	for (const TCHAR* Domain : { TEXT("materials"), TEXT("widgets"), TEXT("animation") })
+	{
+		const FString GuideFile = FString::Printf(TEXT("guide_%s.txt"), Domain);
+		FString Guide;
+		if (KismetAIEmbeddedConfig::LoadConfigFile(*GuideFile, PluginDir / TEXT("Config") / GuideFile, Guide))
+		{
+			CachedDomainGuides.Add(Domain, Guide);
+		}
+		else
+		{
+			KISMETAI_LOG(LogKismetAIAgent, Error, TEXT("Failed to load %s"), *GuideFile);
+		}
+	}
+
 	// Load error recovery supplement (if exists)
 	FString ErrorPromptPath = PluginDir / TEXT("Config") / TEXT("system_prompt_errors.txt");
 	FString ErrorPrompt;
@@ -312,6 +346,18 @@ void FKismetAIAgent::LoadConfigFiles()
 
 	if (Config.bSkillRestricted)
 	{
+		// A skill's tools are loaded without discover_tools, so their guides are too.
+		TSharedPtr<FJsonObject> Guides = MakeShared<FJsonObject>();
+		for (const FString& Tool : Config.SkillTools)
+		{
+			FString Guide;
+			Guides->RemoveField(TEXT("guide"));
+			AddDomainGuide(Tool, Guides);
+			if (Guides->TryGetStringField(TEXT("guide"), Guide) && !CachedSystemPrompt.Contains(Guide, ESearchCase::CaseSensitive))
+			{
+				CachedSystemPrompt += TEXT("\n\n") + Guide;
+			}
+		}
 		CachedSystemPrompt += TEXT("\n\n## Selected skill: ") + Config.SelectedSkill + TEXT("\n") + Config.SkillInstructions;
 	}
 
@@ -3074,6 +3120,28 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 			RequestBody->SetStringField(TEXT("class"), Arguments->GetStringField(TEXT("class")));
 		if (Arguments->HasField(TEXT("connect_from")))
 			RequestBody->SetObjectField(TEXT("connect_from"), Arguments->GetObjectField(TEXT("connect_from")));
+		for (const TCHAR* Field : { TEXT("node_class"), TEXT("connect_to"), TEXT("auto_layout") })
+		{
+			if (const TSharedPtr<FJsonValue>* Value = Arguments->Values.Find(Field)) RequestBody->SetField(Field, *Value);
+		}
+	}
+	else if (ToolName == TEXT("patch_material"))
+	{
+		RequestBody->SetStringField(TEXT("material"), Arguments->GetStringField(TEXT("material")));
+		for (const TCHAR* Field : { TEXT("nodes"), TEXT("connections"), TEXT("dry_run"), TEXT("save"),
+			TEXT("domain"), TEXT("blend_mode"), TEXT("shading_model"), TEXT("two_sided") })
+		{
+			if (const TSharedPtr<FJsonValue>* Value = Arguments->Values.Find(Field)) RequestBody->SetField(Field, *Value);
+		}
+	}
+	else if (ToolName == TEXT("patch_blueprint"))
+	{
+		RequestBody->SetStringField(TEXT("blueprint"), Arguments->GetStringField(TEXT("blueprint")));
+		for (const TCHAR* Field : { TEXT("graph"), TEXT("nodes"), TEXT("connections"), TEXT("dry_run"),
+			TEXT("keep_on_compile_error"), TEXT("auto_layout") })
+		{
+			if (const TSharedPtr<FJsonValue>* Value = Arguments->Values.Find(Field)) RequestBody->SetField(Field, *Value);
+		}
 	}
 	else if (ToolName == TEXT("discover_tools"))
 	{
@@ -3140,6 +3208,7 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 				ToolDescs.Add(MakeShared<FJsonValueObject>(DescObj));
 			}
 			Result->SetArrayField(TEXT("tools"), ToolDescs);
+			AddDomainGuide(RequestedTool, Result);
 			Result->SetStringField(TEXT("note"), TEXT("These tools are now available. You can use them in your next response."));
 
 			FString Output;
@@ -3205,6 +3274,7 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 			{
 				Result->SetStringField(TEXT("available_actions"), ActionList);
 			}
+			AddDomainGuide(RequestedTool, Result);
 			Result->SetStringField(TEXT("note"), TEXT("This tool is now available. You can use it in your next response."));
 
 			FString Output;
@@ -3275,6 +3345,21 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 	if (const TSharedPtr<FJsonValue>* Expected = Arguments->Values.Find(TEXT("expected_revision")))
 	{
 		RequestBody->SetField(TEXT("expected_revision"), *Expected);
+		// Edits sent together were all planned against the same revision. Follow
+		// it through this turn's own edits only: anything else that changed the
+		// asset still leaves the revision stale, and the edit is refused.
+		FString Revision;
+		if (ActiveCall.bSet && (*Expected).IsValid() && (*Expected)->TryGetString(Revision) && TurnRevisionSuccessors.Contains(Revision))
+		{
+			TSet<FString> Visited;
+			while (const FString* Next = TurnRevisionSuccessors.Find(Revision))
+			{
+				if (Visited.Contains(Revision)) break;
+				Visited.Add(Revision);
+				Revision = *Next;
+			}
+			RequestBody->SetStringField(TEXT("expected_revision"), Revision);
+		}
 	}
 
 	KISMETAI_TRACE(LogKismetAIAgent, TEXT("ExecuteTool: %s"), *ToolName);
@@ -3355,6 +3440,15 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 		if (Outcome.Typed.Data->TryGetStringField(TEXT("asset_revision"), Revision)
 			&& Outcome.Typed.Data->TryGetStringField(TEXT("asset_revision_path"), Path))
 		{
+			// A mutation was admitted only because the asset still had the revision
+			// it named (or, without one, the one last observed), so that revision
+			// became this one through this call alone.
+			if (KismetAIAuthority::DescribeOperation(ToolName, RequestBody).RequiresAuthority())
+			{
+				FString Before;
+				if (!RequestBody->TryGetStringField(TEXT("expected_revision"), Before)) Before = ObservedAssetRevisions.FindRef(Path);
+				if (!Before.IsEmpty() && Before != Revision) TurnRevisionSuccessors.Add(Before, Revision);
+			}
 			ObservedAssetRevisions.Add(Path, Revision);
 			FString NormalizedPath;
 			if (KismetAIAuthority::NormalizeAssetReference(Path, NormalizedPath)) ObservedAssetRevisions.Add(NormalizedPath.ToLower(), Revision);
@@ -3406,6 +3500,7 @@ TArray<TSharedPtr<FJsonValue>> FKismetAIAgent::GetToolSchemasForExternalClient()
 FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCallback, const FString& ImagesJson, const FString& SessionId, bool bStartNewSession)
 {
 	ObservedAssetRevisions.Reset();
+	TurnRevisionSuccessors.Reset();
 	bRequireReadRevision = false;
 	RunPhase.Store(EKismetAIRunPhase::Preparing);
 	{
@@ -3837,6 +3932,9 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 
 	// Initialize messages array — load previous history if resuming
 	TArray<FAgentMessage> Messages;
+	// Replay keys of this turn's edits that landed and left the Blueprint not
+	// compiling yet. Cleared before each tool batch.
+	TSet<FString> TurnAppliedKeys;
 	auto RememberPartialOperation = [&](const TSharedPtr<FJsonObject>& Entry)
 	{
 		const TSharedPtr<FJsonObject>* OutcomeJson = nullptr;
@@ -3868,6 +3966,10 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			UncertainReplayKeys.Add(KismetAIMutationIntent::ReplayKey(Tool, JsonObjectToString(*Input)),
 				Applied.IsRestoreIncomplete() ? TEXT("rollback incomplete; inspect surviving changes")
 				: TEXT("edit already applied; repair or retry compile/save separately"));
+			if (Status == TEXT("succeeded") && !Applied.IsRestoreIncomplete() && Applied.SaveStatus != EKismetAISaveStatus::Failed)
+			{
+				TurnAppliedKeys.Add(KismetAIMutationIntent::ReplayKey(Tool, JsonObjectToString(*Input)));
+			}
 		}
 	};
 	UncertainReplayKeys.Reset();  // rebuilt from the journal on resume
@@ -4139,7 +4241,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 	// reconstructs the context the model actually saw instead of the full
 	// transcript. A failed attempt carries no projection and replays as nothing.
 	bool bContextCommitFailed = false;
-	auto RecordCompaction = [this, &JournalRunId, &bContextCommitFailed](const FKismetAICompactionResult& Compaction, const TCHAR* Phase)
+	auto RecordCompaction = [this, &JournalRunId, &bContextCommitFailed, &LoopHealth](const FKismetAICompactionResult& Compaction, const TCHAR* Phase)
 	{
 		KISMETAI_LOG(LogKismetAIAgent, Log, TEXT("Compaction (%s): %s%s%s"), Phase,
 			Compaction.IsCommitted() ? TEXT("committed") : Compaction.Status == ECompactionStatus::Failed ? TEXT("failed") : TEXT("nothing to compact"),
@@ -4148,6 +4250,9 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		{
 			return;
 		}
+		// What an earlier read returned (a domain guide, say) may be gone from the
+		// conversation now, so repeating that read is no longer a duplicate.
+		if (Compaction.IsCommitted()) LoopHealth.InvalidateReadObservations();
 		TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
 		Entry->SetStringField(TEXT("type"), KismetAIContextProjection::CompactionEntryType);
 		Entry->SetNumberField(TEXT("schema"), KismetAIContextProjection::CompactionRecordSchema);
@@ -4900,6 +5005,8 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 
 		// Execute each tool call and collect results
 		TArray<FAgentContentPart> ToolResultParts;
+		TurnRevisionSuccessors.Reset();
+		TurnAppliedKeys.Reset();
 
 		// Index of the first call that did not get to run (cancellation).
 		int32 FirstCallNotRun = INDEX_NONE;
@@ -4950,8 +5057,13 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			const EToolCallDisposition Disposition = LoopHealth.DecideDisposition(ToolCall.Name, ArgsCanon, ObservedState);
 			// The exact repeat of a call whose outcome was never recorded and
 			// whose effect could not be ruled out is refused, not run again.
+			// Not so for identical edits the model sent together: it asked for
+			// each one before it saw any result, so none is a retry (four equal
+			// input nodes, say, in a graph that compiles only once it is wired).
+			const FString ReplayKey = KismetAIMutationIntent::ReplayKey(ToolCall.Name, ArgsCanon);
 			const FString* UncertainVerdict = KismetAIAuthority::DescribeOperation(ToolCall.Name, ToolCall.Arguments).RequiresAuthority()
-				? UncertainReplayKeys.Find(KismetAIMutationIntent::ReplayKey(ToolCall.Name, ArgsCanon))
+				&& !TurnAppliedKeys.Contains(ReplayKey)
+				? UncertainReplayKeys.Find(ReplayKey)
 				: nullptr;
 			const bool bShortCircuited = UncertainVerdict != nullptr || (Disposition != EToolCallDisposition::Execute);
 

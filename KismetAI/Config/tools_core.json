@@ -53,7 +53,7 @@
         "input_schema": {
             "type": "object",
             "properties": {
-                "expected_revision": {"type": "string", "description": "Copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
+                "expected_revision": {"type": "string", "description": "Optional. The Kismet agent tracks the latest revision and checks it when this is left out; other clients should copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
                 "blueprint": {
                     "type": "string",
                     "description": "Blueprint asset path, e.g. \"/Game/MyProject/BP_Test\""
@@ -83,7 +83,7 @@
         "input_schema": {
             "type": "object",
             "properties": {
-                "expected_revision": {"type": "string", "description": "Copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
+                "expected_revision": {"type": "string", "description": "Optional. The Kismet agent tracks the latest revision and checks it when this is left out; other clients should copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
                 "blueprint": {
                     "type": "string",
                     "description": "Blueprint asset path, e.g. \"/Game/MyProject/BP_Test\""
@@ -100,7 +100,7 @@
         "input_schema": {
             "type": "object",
             "properties": {
-                "expected_revision": {"type": "string", "description": "Copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
+                "expected_revision": {"type": "string", "description": "Optional. The Kismet agent tracks the latest revision and checks it when this is left out; other clients should copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
                 "blueprint": {
                     "type": "string",
                     "description": "Blueprint asset path, e.g. \"/Game/MyProject/BP_Test\""
@@ -185,7 +185,7 @@
         "input_schema": {
             "type": "object",
             "properties": {
-                "expected_revision": {"type": "string", "description": "Copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
+                "expected_revision": {"type": "string", "description": "Optional. The Kismet agent tracks the latest revision and checks it when this is left out; other clients should copy the latest asset_revision returned for this Blueprint package by a read or completed operation. The token covers the whole asset, including all graphs and the widget Designer, and is checked before mutation. On a revision conflict, reread the asset and replan; never retry the old operation automatically."},
                 "blueprint": {
                     "type": "string",
                     "description": "Blueprint asset path, e.g. \"/Game/MyProject/BP_Test\""
@@ -252,6 +252,96 @@
             "required": [
                 "blueprint",
                 "node"
+            ]
+        }
+    },
+    {
+        "name": "patch_blueprint",
+        "description": "Add several nodes, set their pin values and wire them, as ONE checked, all-or-nothing change. The preferred way to build any cluster of 2+ new nodes: one call replaces a run of insert_node calls plus the edit_blueprint that wires them.\n\nYou label each new node with your own id and wire by those ids, so you never wait for real node names. Existing nodes are referenced by their real name (e.g. K2Node_Event_0).\n\nThe change is kept ONLY when every node, value and wire applied AND the Blueprint compiled (one compile for the whole patch). Otherwise everything is undone and verified, and the result lists every problem at once, with the real pins of every node you asked for: fix the patch and resend it whole. A refused patch leaves nothing behind, so resending is always safe when retry_safe is true.\n\ndry_run=true runs the same checks, including the compile, and always undoes: use it to plan a large or uncertain change, or to learn the pins of unfamiliar nodes, before committing. Skip it for a patch you are confident in; a failed real call costs the same and changes nothing.\n\nPin names: write the pin's name (execute, then, ReturnValue, self) or the label the editor shows (Target, Return Value); case and spaces are ignored. You may leave the pin out for an exec wire (\"a\" -> \"b\" joins a's first exec output to b's exec input) and for a node with a single data output.\n\nExample: on BeginPlay create a widget and add it to the viewport.\n{\"blueprint\":\"/Game/BP_Pawn\",\"nodes\":[{\"id\":\"make\",\"node\":\"Create Widget\",\"defaults\":{\"Class\":\"/Game/UI/WBP_Hud.WBP_Hud_C\"}},{\"id\":\"show\",\"node\":\"Add to Viewport\",\"class\":\"UserWidget\"}],\"connections\":[{\"from\":\"K2Node_Event_0\",\"to\":\"make\"},{\"from\":\"make\",\"to\":\"show\"},{\"from\":\"make.ReturnValue\",\"to\":\"show.self\"}]}\n\nThe result maps each id to its real node_name for later edit_blueprint calls. Never re-create a patched node with insert_node or write_blueprint. To change, unwire or delete existing nodes use edit_blueprint.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "expected_revision": {
+                    "type": "string",
+                    "description": "Optional. The Kismet agent tracks the latest revision and checks it when this is left out; other clients should copy the latest asset_revision returned for this Blueprint package. On a revision conflict, reread the asset and replan."
+                },
+                "blueprint": {
+                    "type": "string",
+                    "description": "Blueprint asset path, e.g. \"/Game/MyProject/BP_Test\""
+                },
+                "graph": {
+                    "type": "string",
+                    "description": "Graph name or path. Defaults to \"EventGraph\"."
+                },
+                "nodes": {
+                    "type": "array",
+                    "description": "The nodes to add.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "description": "Your own label for this node, unique in the patch, no dots. Used in 'connections'."
+                            },
+                            "node": {
+                                "type": "string",
+                                "description": "The node's menu name, exactly as for insert_node: \"Branch\", \"Print String\", \"Cast to BP_Enemy\", \"Get Movement\", a key name such as \"W\"."
+                            },
+                            "class": {
+                                "type": "string",
+                                "description": "Optional owning-class filter for a function node, e.g. \"KismetMathLibrary\"."
+                            },
+                            "node_class": {
+                                "type": "string",
+                                "description": "Optional node-class filter when one menu name maps to several node types, e.g. \"K2Node_InputKey\"."
+                            },
+                            "defaults": {
+                                "type": "object",
+                                "description": "Optional pin values by input pin name, e.g. {\"Key\":\"W\",\"Duration\":2.0}. Object and class pins take a full object path."
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "node"
+                        ]
+                    }
+                },
+                "connections": {
+                    "type": "array",
+                    "description": "The wires to make, each from an output to an input.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "from": {
+                                "type": "string",
+                                "description": "\"node.pin\" of an OUTPUT. node is an id from 'nodes' or an existing node's name."
+                            },
+                            "to": {
+                                "type": "string",
+                                "description": "\"node.pin\" of an INPUT. node is an id from 'nodes' or an existing node's name."
+                            }
+                        },
+                        "required": [
+                            "from",
+                            "to"
+                        ]
+                    }
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "Check the patch, including the compile, and change nothing. Default false."
+                },
+                "keep_on_compile_error": {
+                    "type": "boolean",
+                    "description": "Keep the patch even if the Blueprint then fails to compile, to fix it in place. Default false: a patch that does not compile is undone."
+                },
+                "auto_layout": {
+                    "type": "boolean",
+                    "description": "Tidy the layout of the new nodes and whatever they are wired to. Default false."
+                }
+            },
+            "required": [
+                "blueprint"
             ]
         }
     },
@@ -483,7 +573,7 @@
     },
     {
         "name": "discover_tools",
-        "description": "Load an extended tool so it becomes available for use. Extended tools are not loaded by default to keep the context efficient.\n\nAvailable extended tools:\n- manage_blueprint: Structural Blueprint operations — add/remove variables, functions, macros, custom events, event dispatchers, interfaces, change parent class\n- manage_components: Actor components — add/remove/reparent components, and set default properties, collision, materials, and post-process materials (blendables) on components from this Blueprint, a parent Blueprint, or a native C++ parent. Prefer this over runtime nodes (e.g. AddOrUpdateBlendable at BeginPlay) when the user wants a component's defaults changed.\n- manage_state_machine: Animation Blueprint state machines — create a state machine in the AnimGraph, add states/conduits/aliases/transitions, set transition properties, set the entry state, rename and delete states/transitions.\n- manage_animation: Edit animation ASSETS (not Blueprints) — montages (slot tracks, segments, sections, sync group), anim sequences + montages (notifies), blend spaces (axes, samples). Also reads their structure via the 'get' action. Create the assets first with create_asset (AnimMontage/AnimSequence/BlendSpace/…).\n\nCategories (load several related tools at once):\n- blueprint_tools: manage_blueprint + manage_components + manage_state_machine + layout_graph\n- project_tools: get_references + create_asset + manage_asset + manage_animation\n- discovery_tools: search_nodes + inspect_class\n- material_tools: read_material + create_material_expression + edit_material + compile_material + create_material_instance + set_material_instance_parameter + manage_material\n- widget_tools: read_widget + edit_widget (UMG Widget Blueprint Designer hierarchy — the widget tree and slot layout)\n\nCall this BEFORE using any of these tools. The tool becomes available on your next response.\n\nWorkflow:\n1. read_blueprint(mode=\"overview\") to see current Blueprint structure\n2. discover_tools(\"manage_blueprint\") to load structural operations\n3. manage_blueprint(...) to make structural changes\n4. write_blueprint(graph=\"NewFunction\") to populate new function graphs",
+        "description": "Load an extended tool so it becomes available for use. Extended tools are not loaded by default to keep the context efficient.\n\nAvailable extended tools:\n- manage_blueprint: Structural Blueprint operations — add/remove variables, functions, macros, custom events, event dispatchers, interfaces, change parent class\n- manage_components: Actor components — add/remove/reparent components, and set default properties, collision, materials, and post-process materials (blendables) on components from this Blueprint, a parent Blueprint, or a native C++ parent. Prefer this over runtime nodes (e.g. AddOrUpdateBlendable at BeginPlay) when the user wants a component's defaults changed.\n- manage_state_machine: Animation Blueprint state machines — create a state machine in the AnimGraph, add states/conduits/aliases/transitions, set transition properties, set the entry state, rename and delete states/transitions.\n- manage_animation: Edit animation ASSETS (not Blueprints) — montages (slot tracks, segments, sections, sync group), anim sequences + montages (notifies), blend spaces (axes, samples). Also reads their structure via the 'get' action. Create the assets first with create_asset (AnimMontage/AnimSequence/BlendSpace/…).\n\nCategories (load several related tools at once):\n- blueprint_tools: manage_blueprint + manage_components + manage_state_machine + layout_graph\n- project_tools: get_references + create_asset + manage_asset + manage_animation\n- discovery_tools: search_nodes + inspect_class\n- material_tools: read_material + patch_material + create_material_expression + edit_material + compile_material + create_material_instance + set_material_instance_parameter + manage_material\n- widget_tools: read_widget + edit_widget (UMG Widget Blueprint Designer hierarchy — the widget tree and slot layout)\n\nCall this BEFORE using any of these tools. The tool becomes available on your next response, so load EVERY category the task will need in your FIRST turn, as parallel calls: a tool you load later costs a whole extra turn.\n\nWorkflow:\n1. read_blueprint(mode=\"overview\") to see current Blueprint structure\n2. discover_tools(\"manage_blueprint\") to load structural operations\n3. manage_blueprint(...) to make structural changes\n4. write_blueprint(graph=\"NewFunction\") to populate new function graphs",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -503,6 +593,7 @@
                         "read_material",
                         "create_material_expression",
                         "edit_material",
+                        "patch_material",
                         "compile_material",
                         "create_material_instance",
                         "set_material_instance_parameter",

@@ -17,6 +17,8 @@
 #include "KismetAIMutationOutcome.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "UObject/Package.h"
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
@@ -761,3 +763,129 @@ bool FAtomicRollback_OutcomeContract::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a verified rollback leaves nothing to report"), CleanLedger.IsEmpty());
 	return true;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// patch_material: settings, nodes, values and wires as one all-or-nothing call.
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace PatchMaterialTest
+{
+	static TSharedPtr<FJsonObject> Parse(const FString& Json)
+	{
+		TSharedPtr<FJsonObject> Object;
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Object);
+		return Object;
+	}
+
+	static FToolExecutionResult Run(UMaterial* Material, const TCHAR* Rest)
+	{
+		// save:false — the fixture lives in /Temp and has no file to save to.
+		const TSharedPtr<FJsonObject> Body = Parse(FString::Printf(TEXT("{\"material\":\"%s\",\"save\":false,%s}"), *Material->GetPathName(), Rest));
+		return Body.IsValid() ? FKismetAIModule::Get().DoPatchMaterial(Body) : FToolExecutionResult::Error(400, TEXT("TEST_JSON"), TEXT("bad test json"));
+	}
+
+	static FString Problems(const FToolExecutionResult& R)
+	{
+		FString Out;
+		const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+		if (R.Data.IsValid() && R.Data->TryGetArrayField(TEXT("problems"), List))
+		{
+			for (const TSharedPtr<FJsonValue>& Entry : *List)
+			{
+				Out += FString::Printf(TEXT("[%s] %s: %s\n"), *Entry->AsObject()->GetStringField(TEXT("error_code")),
+					*Entry->AsObject()->GetStringField(TEXT("where")), *Entry->AsObject()->GetStringField(TEXT("error")));
+			}
+		}
+		return Out;
+	}
+
+	static bool Flag(const FToolExecutionResult& R, const TCHAR* Field)
+	{
+		bool bValue = false;
+		return R.Data.IsValid() && R.Data->TryGetBoolField(Field, bValue) && bValue;
+	}
+}
+
+// The reticle material from the hero prompt, in one call: UI domain, a green
+// constant, wired to the root. A second patch then wires new nodes to old ones.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPatchMaterial_Builds, "KismetAI.PatchMaterial.BuildsMaterialInOneCall", AtomicRollbackTestFlags)
+bool FPatchMaterial_Builds::RunTest(const FString& Parameters)
+{
+	using namespace PatchMaterialTest;
+	FMaterialFixture M;
+	if (!MakeMaterialFixture(TEXT("M_PatchBuilds"), M))
+	{
+		AddError(TEXT("could not build material fixture"));
+		return false;
+	}
+	const int32 Before = M.Material->GetExpressions().Num();
+
+	const FToolExecutionResult R = Run(M.Material, TEXT(
+		"\"domain\":\"UI\","
+		"\"nodes\":[{\"id\":\"green\",\"node\":\"Constant3Vector\",\"properties\":{\"Constant\":[0,1,0]}}],"
+		"\"connections\":[{\"from\":\"green\",\"to\":\"material.EmissiveColor\"}]"));
+	if (!TestTrue(FString::Printf(TEXT("patch applied; problems:\n%s"), *Problems(R)), Flag(R, TEXT("applied")))) return false;
+	TestEqual(TEXT("one node was added"), M.Material->GetExpressions().Num(), Before + 1);
+	TestTrue(TEXT("domain is UI"), M.Material->MaterialDomain == MD_UI);
+	const FExpressionInput* Emissive = M.Material->GetExpressionInputForProperty(MP_EmissiveColor);
+	const UMaterialExpressionConstant3Vector* Green = Emissive ? Cast<UMaterialExpressionConstant3Vector>(Emissive->Expression) : nullptr;
+	if (TestNotNull(TEXT("the new constant feeds the root"), Green))
+	{
+		TestTrue(TEXT("and it is green"), Green->Constant.Equals(FLinearColor(0.f, 1.f, 0.f, Green->Constant.A)));
+	}
+
+	// New nodes wired to each other and to an existing node, by bare root name too.
+	const FToolExecutionResult Second = Run(M.Material, *FString::Printf(TEXT(
+		"\"nodes\":[{\"id\":\"gain\",\"node\":\"ScalarParameter\",\"parameter_name\":\"Gain\",\"properties\":{\"DefaultValue\":2.0}},"
+		"{\"id\":\"mul\",\"node\":\"Multiply\"}],"
+		"\"connections\":[{\"from\":\"%s\",\"to\":\"mul.A\"},{\"from\":\"gain\",\"to\":\"mul.B\"},{\"from\":\"mul\",\"to\":\"Roughness\"}]"),
+		*M.Color->GetName()));
+	if (!TestTrue(FString::Printf(TEXT("second patch applied; problems:\n%s"), *Problems(Second)), Flag(Second, TEXT("applied")))) return false;
+	const FExpressionInput* Roughness = M.Material->GetExpressionInputForProperty(MP_Roughness);
+	const UMaterialExpressionMultiply* Mul = Roughness ? Cast<UMaterialExpressionMultiply>(Roughness->Expression) : nullptr;
+	if (TestNotNull(TEXT("the new Multiply feeds Roughness"), Mul))
+	{
+		TestTrue(TEXT("existing node -> A"), Mul->A.Expression == M.Color);
+		const UMaterialExpressionScalarParameter* Gain = Cast<UMaterialExpressionScalarParameter>(Mul->B.Expression);
+		TestTrue(TEXT("new parameter -> B, named and valued"), Gain && Gain->ParameterName == TEXT("Gain") && FMath::IsNearlyEqual(Gain->DefaultValue, 2.0f));
+	}
+	return true;
+}
+
+// Every problem is reported in one reply and the material is exactly as it was;
+// a dry run of a good patch changes nothing either.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPatchMaterial_Refused, "KismetAI.PatchMaterial.RefusedOrDryRunChangesNothing", AtomicRollbackTestFlags)
+bool FPatchMaterial_Refused::RunTest(const FString& Parameters)
+{
+	using namespace PatchMaterialTest;
+	FMaterialFixture M;
+	if (!MakeMaterialFixture(TEXT("M_PatchRefused"), M))
+	{
+		AddError(TEXT("could not build material fixture"));
+		return false;
+	}
+	const FKismetAIStateSnapshot Baseline = KismetAIBatchRecovery::CaptureMaterial(M.Material);
+
+	const FToolExecutionResult Bad = Run(M.Material, TEXT(
+		"\"domain\":\"NoSuchDomain\","
+		"\"nodes\":[{\"id\":\"green\",\"node\":\"Constant3Vector\",\"properties\":{\"Constant\":[0,1,0]}},"
+		"{\"id\":\"ghost\",\"node\":\"NoSuchExpressionType9f3\"}],"
+		"\"connections\":[{\"from\":\"green\",\"to\":\"material.NoSuchProperty\"},{\"from\":\"ghost\",\"to\":\"material.BaseColor\"}]"));
+	TestFalse(TEXT("not applied"), Flag(Bad, TEXT("applied")));
+	const FString Report = Problems(Bad);
+	TestTrue(FString::Printf(TEXT("all four problems are reported:\n%s"), *Report),
+		Report.Contains(TEXT("[INVALID_SETTING] domain")) && Report.Contains(TEXT("[UNKNOWN_NODE_TYPE] nodes[1] (ghost)"))
+		&& Report.Contains(TEXT("[UNKNOWN_PROPERTY] connections[0]")) && Report.Contains(TEXT("'ghost' was not created")));
+	ExpectSnapshotEqual(*this, TEXT("material after the refused patch"), Baseline, KismetAIBatchRecovery::CaptureMaterial(M.Material));
+	ExpectRestoredOutcome(*this, Bad);
+
+	const FToolExecutionResult Dry = Run(M.Material, TEXT(
+		"\"dry_run\":true,\"domain\":\"UI\","
+		"\"nodes\":[{\"id\":\"green\",\"node\":\"Constant3Vector\",\"properties\":{\"Constant\":[0,1,0]}}],"
+		"\"connections\":[{\"from\":\"green\",\"to\":\"material.EmissiveColor\"}]"));
+	TestTrue(FString::Printf(TEXT("dry run passes; problems:\n%s"), *Problems(Dry)), Flag(Dry, TEXT("valid")));
+	TestFalse(TEXT("dry run applies nothing"), Flag(Dry, TEXT("applied")));
+	ExpectSnapshotEqual(*this, TEXT("material after the dry run"), Baseline, KismetAIBatchRecovery::CaptureMaterial(M.Material));
+	return true;
+}
+

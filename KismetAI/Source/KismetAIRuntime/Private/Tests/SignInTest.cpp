@@ -382,6 +382,9 @@ bool FSignIn_SignedInRequests::RunTest(const FString& Parameters)
 		TestTrue(TEXT("bearer is the sign-in token"), Headers.Contains(TEXT("Authorization: Bearer chatgpt-access")));
 		TestTrue(TEXT("account header"), Headers.Contains(TEXT("chatgpt-account-id: acct-7")));
 		TestTrue(TEXT("originator"), Headers.Contains(TEXT("originator: kismet")));
+		Cfg.PromptCacheKey = TEXT("session-1");
+		TestTrue(TEXT("session header, for the prompt cache"),
+			Provider->GetExtraCurlHeaders(Cfg, FLLMRequestShape()).Contains(TEXT("session-id: session-1")));
 
 		TArray<TSharedPtr<FJsonValue>> Tools;
 		FLLMRequestShape Shape;
@@ -395,6 +398,9 @@ bool FSignIn_SignedInRequests::RunTest(const FString& Parameters)
 		FKismetAIAgentConfig Api = ConfigFor(TEXT("gpt-6.1-sol"), TEXT("openai"));
 		Api.OpenAIApiKey = TEXT("sk-oai");
 		const TUniquePtr<ILLMProvider> ApiProvider = MakeProviderForConfig(Api);
+		Api.PromptCacheKey = TEXT("session-1");
+		TestFalse(TEXT("the public API is sent no session header"),
+			ApiProvider->GetExtraCurlHeaders(Api, FLLMRequestShape()).Contains(TEXT("session-id: session-1")));
 		TestEqual(TEXT("openai endpoint unchanged"), ApiProvider->GetEndpointUrl(Api), FString(TEXT("https://api.openai.com/v1/responses")));
 		TestFalse(TEXT("openai body has no store field"),
 			ApiProvider->BuildRequestBody(Api, TArray<FAgentMessage>(), Tools, TEXT("system"), Shape)->HasField(TEXT("store")));

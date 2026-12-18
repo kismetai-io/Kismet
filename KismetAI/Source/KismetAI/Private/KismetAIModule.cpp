@@ -82,6 +82,7 @@
 #include "EdGraph/EdGraphPin.h"
 #include "K2Node.h"
 #include "EdGraphSchema_K2.h"
+#include "InputCoreTypes.h"
 #include "Engine/Blueprint.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -3208,6 +3209,11 @@ void FKismetAIModule::StartHttpServer()
 		ToolRoute(TEXT("edit_material"), nullptr)));
 
 	RouteHandles.Add(HttpRouter->BindRoute(
+		FHttpPath(TEXT("/api/v1/patch_material")),
+		EHttpServerRequestVerbs::VERB_POST,
+		ToolRoute(TEXT("patch_material"), nullptr)));
+
+	RouteHandles.Add(HttpRouter->BindRoute(
 		FHttpPath(TEXT("/api/v1/create_material_instance")),
 		EHttpServerRequestVerbs::VERB_POST,
 		ToolRoute(TEXT("create_material_instance"), nullptr)));
@@ -3301,6 +3307,11 @@ void FKismetAIModule::StartHttpServer()
 		FHttpPath(TEXT("/api/v1/insert_node")),
 		EHttpServerRequestVerbs::VERB_POST,
 		ToolRoute(TEXT("insert_node"), nullptr)));
+
+	RouteHandles.Add(HttpRouter->BindRoute(
+		FHttpPath(TEXT("/api/v1/patch_blueprint")),
+		EHttpServerRequestVerbs::VERB_POST,
+		ToolRoute(TEXT("patch_blueprint"), nullptr)));
 
 	RouteHandles.Add(HttpRouter->BindRoute(
 		FHttpPath(TEXT("/api/v1/read_source")),
@@ -6969,6 +6980,416 @@ bool FKismetAIModule::HandleEditMaterial(const FHttpServerRequest& Request, cons
 	return ServeToolRoute(TEXT("edit_material"), nullptr, FKismetAICallerContext::InProcess(), Request, OnComplete);
 }
 
+// "node.pin" as the patch tools write an endpoint; the pin part may be left out.
+namespace KismetAIPatch
+{
+	static void SplitEndpoint(const FString& Endpoint, FString& OutNode, FString& OutPin)
+	{
+		if (!Endpoint.Split(TEXT("."), &OutNode, &OutPin))
+		{
+			OutNode = Endpoint;
+			OutPin.Reset();
+		}
+		OutNode.TrimStartAndEndInline();
+		OutPin.TrimStartAndEndInline();
+	}
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// patch_material — settings, new expression nodes, their values and their wires
+// as ONE checked, all-or-nothing change, compiled once and saved.
+//
+// Request: {"material": "...", "domain": "UI", "dry_run": false, "save": true,
+//   "nodes": [{"id": "green", "node": "Constant3Vector", "properties": {"Constant": [0,1,0]}}],
+//   "connections": [{"from": "green", "to": "material.EmissiveColor"}]}
+//
+// Same contract as patch_blueprint: one outermost transaction; kept only when
+// every part applied and the shader compile reported no error; otherwise (and
+// always for dry_run) undone and verified against the pre-patch snapshot.
+// ─────────────────────────────────────────────────────────────────────────────
+
+FToolExecutionResult FKismetAIModule::DoPatchMaterial(const TSharedPtr<FJsonObject>& Args)
+{
+	const TSharedPtr<FJsonObject> Body = Args;
+	if (!Body)
+	{
+		return FToolExecutionResult::Error(400, TEXT("INVALID_JSON"), TEXT("Request body must be valid JSON"));
+	}
+	FString AssetPath;
+	if (!Body->TryGetStringField(TEXT("material"), AssetPath) || AssetPath.IsEmpty())
+	{
+		return FToolExecutionResult::Error(400, TEXT("MISSING_FIELD"), TEXT("'material' is required"));
+	}
+	bool bDryRun = false;
+	Body->TryGetBoolField(TEXT("dry_run"), bDryRun);
+	bool bSave = true;
+	Body->TryGetBoolField(TEXT("save"), bSave);
+
+	static const TArray<TSharedPtr<FJsonValue>> NoValues;
+	const TArray<TSharedPtr<FJsonValue>>* NodeSpecs = &NoValues;
+	Body->TryGetArrayField(TEXT("nodes"), NodeSpecs);
+	const TArray<TSharedPtr<FJsonValue>>* ConnectionSpecs = &NoValues;
+	Body->TryGetArrayField(TEXT("connections"), ConnectionSpecs);
+	static const TCHAR* const SettingFields[] = { TEXT("blend_mode"), TEXT("shading_model"), TEXT("domain"), TEXT("two_sided") };
+	bool bHasSettings = false;
+	for (const TCHAR* Field : SettingFields)
+	{
+		bHasSettings |= Body->HasField(Field);
+	}
+	if (NodeSpecs->Num() == 0 && ConnectionSpecs->Num() == 0 && !bHasSettings)
+	{
+		return FToolExecutionResult::Error(400, TEXT("MISSING_FIELD"), TEXT("Give at least one setting, node or connection"));
+	}
+
+	UMaterial* Original = Cast<UMaterial>(KismetAIUtils::FindMaterialInterface(AssetPath));
+	if (!Original)
+	{
+		return FToolExecutionResult::Error(404, TEXT("MATERIAL_NOT_FOUND"),
+			FString::Printf(TEXT("Base material not found (instances are edited via parameters): %s"), *AssetPath));
+	}
+	IMaterialEditor* OpenEditor = nullptr;
+	UMaterial* Material = ResolveMaterialEditTarget(Original, OpenEditor);
+
+	TSet<FString> SeenIds;
+	for (int32 Index = 0; Index < NodeSpecs->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Spec = (*NodeSpecs)[Index]->AsObject();
+		const FString Id = Spec.IsValid() && Spec->HasField(TEXT("id")) ? Spec->GetStringField(TEXT("id")) : FString();
+		if (Id.IsEmpty() || Id.Contains(TEXT(".")) || !Spec->HasField(TEXT("node")) || Id.Equals(TEXT("material"), ESearchCase::IgnoreCase))
+		{
+			return FToolExecutionResult::Error(400, TEXT("INVALID_PATCH"),
+				FString::Printf(TEXT("nodes[%d] needs an 'id' (your own label, no dots, not \"material\") and a 'node' (expression type). Nothing was changed."), Index));
+		}
+		if (SeenIds.Contains(Id) || FindExpressionByName(Material, Id))
+		{
+			return FToolExecutionResult::Error(400, TEXT("INVALID_PATCH"),
+				FString::Printf(TEXT("nodes[%d].id '%s' is already used. Pick another label. Nothing was changed."), Index, *Id));
+		}
+		SeenIds.Add(Id);
+	}
+
+	const bool bPackageWasDirtyBefore = KismetAIPersistence::IsPackageDirty(Material);
+	const bool bEvidenceDirtyBefore = bPackageWasDirtyBefore || KismetAIPersistence::IsPackageDirty(Original);
+	const FKismetAIStateSnapshot Baseline = KismetAIBatchRecovery::CaptureMaterial(Material);
+	FKismetAIAtomicBatchScope Transaction(NSLOCTEXT("KismetAI", "PatchMaterial", "Kismet: Patch Material"));
+	if (!Transaction.CanRestore())
+	{
+		return FToolExecutionResult::Error(409, TEXT("TRANSACTION_ACTIVE"),
+			TEXT("patch_material needs its own undo transaction, but another editor transaction is open. Nothing was changed. Retry once the editor is idle."));
+	}
+	Material->Modify();
+	Transaction.Track(Material);
+	Transaction.Track(Material->GetEditorOnlyData());
+	for (UMaterialExpression* Expression : Material->GetExpressions())
+	{
+		Transaction.Track(Expression);
+	}
+
+	TArray<TSharedPtr<FJsonValue>> Problems;
+	auto AddProblem = [&Problems](const FString& Where, const TCHAR* Code, const FString& Message)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("where"), Where);
+		Obj->SetStringField(TEXT("error_code"), Code);
+		Obj->SetStringField(TEXT("error"), Message);
+		Problems.Add(MakeShared<FJsonValueObject>(Obj));
+	};
+
+	// --- 1. Settings ---
+	FString Setting;
+	if (Body->TryGetStringField(TEXT("blend_mode"), Setting))
+	{
+		EBlendMode Mode;
+		if (EnumFromString<EBlendMode>(Setting, TEXT("BLEND_"), Mode)) Material->BlendMode = Mode;
+		else AddProblem(TEXT("blend_mode"), TEXT("INVALID_SETTING"), FString::Printf(TEXT("unknown blend mode '%s' (e.g. Opaque, Masked, Translucent, Additive, Modulate)"), *Setting));
+	}
+	if (Body->TryGetStringField(TEXT("shading_model"), Setting))
+	{
+		EMaterialShadingModel Model;
+		if (EnumFromString<EMaterialShadingModel>(Setting, TEXT("MSM_"), Model)) Material->SetShadingModel(Model);
+		else AddProblem(TEXT("shading_model"), TEXT("INVALID_SETTING"), FString::Printf(TEXT("unknown shading model '%s' (e.g. DefaultLit, Unlit, Subsurface, ClearCoat)"), *Setting));
+	}
+	if (Body->TryGetStringField(TEXT("domain"), Setting))
+	{
+		EMaterialDomain Domain;
+		if (EnumFromString<EMaterialDomain>(Setting, TEXT("MD_"), Domain)) Material->MaterialDomain = Domain;
+		else AddProblem(TEXT("domain"), TEXT("INVALID_SETTING"), FString::Printf(TEXT("unknown domain '%s' (e.g. Surface, DeferredDecal, LightFunction, PostProcess, UI)"), *Setting));
+	}
+	bool bTwoSided = false;
+	if (Body->TryGetBoolField(TEXT("two_sided"), bTwoSided))
+	{
+		Material->TwoSided = bTwoSided ? 1 : 0;
+	}
+
+	// --- 2. Nodes and their values ---
+	TMap<FString, UMaterialExpression*> NodesById;
+	TArray<TSharedPtr<FJsonObject>> NodeReports;
+	for (int32 Index = 0; Index < NodeSpecs->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Spec = (*NodeSpecs)[Index]->AsObject();
+		const FString Id = Spec->GetStringField(TEXT("id"));
+		const FString TypeName = Spec->GetStringField(TEXT("node"));
+		const FString Where = FString::Printf(TEXT("nodes[%d] (%s)"), Index, *Id);
+		TSharedPtr<FJsonObject> Report = MakeShared<FJsonObject>();
+		Report->SetStringField(TEXT("id"), Id);
+		NodeReports.Add(Report);
+
+		TArray<FString> Candidates;
+		UClass* ExprClass = KismetAIUtils::ResolveMaterialExpressionClass(TypeName, &Candidates);
+		UMaterialExpression* Expr = ExprClass ? UMaterialEditingLibrary::CreateMaterialExpression(Material, ExprClass, 0, 0) : nullptr;
+		if (!Expr)
+		{
+			AddProblem(Where, ExprClass ? TEXT("CREATE_FAILED") : TEXT("UNKNOWN_NODE_TYPE"), ExprClass
+				? FString::Printf(TEXT("Failed to create '%s'"), *TypeName)
+				: FString::Printf(TEXT("Could not resolve expression type '%s'.%s"), *TypeName,
+					Candidates.Num() > 0 ? *FString::Printf(TEXT(" Did you mean: %s"), *FString::Join(Candidates, TEXT(", "))) : TEXT(" Use the friendly name, e.g. Multiply, Lerp, TextureSample, ScalarParameter, Constant3Vector.")));
+			Report->SetBoolField(TEXT("success"), false);
+			continue;
+		}
+		NodesById.Add(Id, Expr);
+		Report->SetBoolField(TEXT("success"), true);
+
+		FString ParamName;
+		if (Spec->TryGetStringField(TEXT("parameter_name"), ParamName) && !ParamName.IsEmpty())
+		{
+			if (UMaterialExpressionParameter* Param = Cast<UMaterialExpressionParameter>(Expr)) Param->ParameterName = FName(*ParamName);
+			else AddProblem(Where, TEXT("NOT_A_PARAMETER"), FString::Printf(TEXT("'%s' is not a parameter node, so it cannot take parameter_name."), *TypeName));
+		}
+		const TSharedPtr<FJsonObject>* Properties = nullptr;
+		if (Spec->TryGetObjectField(TEXT("properties"), Properties) && Properties && Properties->IsValid())
+		{
+			for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*Properties)->Values)
+			{
+				FString Error;
+				if (!SetExpressionProperty(Expr, Pair.Key, Pair.Value, Error))
+				{
+					AddProblem(FString::Printf(TEXT("%s properties.%s"), *Where, *Pair.Key), TEXT("INVALID_PROPERTY"), Error);
+				}
+			}
+		}
+	}
+
+	// --- 3. Wires. "to" is "node.input" or "material.<root property>". ---
+	TMap<FString, int32> Depth; // distance from the material's root, for placement
+	int32 WiresMade = 0;
+	for (int32 Index = 0; Index < ConnectionSpecs->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Spec = (*ConnectionSpecs)[Index]->AsObject();
+		const FString From = Spec.IsValid() && Spec->HasField(TEXT("from")) ? Spec->GetStringField(TEXT("from")) : FString();
+		const FString To = Spec.IsValid() && Spec->HasField(TEXT("to")) ? Spec->GetStringField(TEXT("to")) : FString();
+		const FString Where = FString::Printf(TEXT("connections[%d] (%s -> %s)"), Index, *From, *To);
+		FString FromRef, FromOutput, ToRef, ToInput;
+		KismetAIPatch::SplitEndpoint(From, FromRef, FromOutput);
+		KismetAIPatch::SplitEndpoint(To, ToRef, ToInput);
+		auto Resolve = [&NodesById, Material](const FString& Ref) -> UMaterialExpression*
+		{
+			if (UMaterialExpression** ById = NodesById.Find(Ref)) return *ById;
+			return FindExpressionByName(Material, Ref);
+		};
+		UMaterialExpression* FromExpr = Resolve(FromRef);
+		if (!FromExpr)
+		{
+			AddProblem(Where, TEXT("NODE_NOT_FOUND"), SeenIds.Contains(FromRef)
+				? FString::Printf(TEXT("'%s' was not created (see its own error), so this wire could not be checked."), *FromRef)
+				: FString::Printf(TEXT("'%s' is neither an id in 'nodes' nor an existing node in this material."), *FromRef));
+			continue;
+		}
+		// A bare root property name ("EmissiveColor") is accepted as well as "material.EmissiveColor".
+		EMaterialProperty RootProperty;
+		const bool bToRoot = ToRef.Equals(TEXT("material"), ESearchCase::IgnoreCase)
+			|| (ToInput.IsEmpty() && !Resolve(ToRef) && MaterialPropertyFromName(ToRef, RootProperty));
+		if (bToRoot)
+		{
+			const FString PropertyName = ToRef.Equals(TEXT("material"), ESearchCase::IgnoreCase) ? ToInput : ToRef;
+			if (!MaterialPropertyFromName(PropertyName, RootProperty))
+			{
+				AddProblem(Where, TEXT("UNKNOWN_PROPERTY"), FString::Printf(TEXT("unknown material property '%s' (e.g. BaseColor, EmissiveColor, Roughness, Normal, Opacity)"), *PropertyName));
+			}
+			else if (!UMaterialEditingLibrary::ConnectMaterialProperty(FromExpr, FromOutput, RootProperty))
+			{
+				AddProblem(Where, TEXT("CONNECTION_FAILED"), FString::Printf(TEXT("could not connect to property '%s' (check the output name '%s')"), *PropertyName, *FromOutput));
+			}
+			else
+			{
+				++WiresMade;
+				Depth.FindOrAdd(FromRef) = FMath::Max(Depth.FindRef(FromRef), 1);
+			}
+			continue;
+		}
+		UMaterialExpression* ToExpr = Resolve(ToRef);
+		if (!ToExpr)
+		{
+			AddProblem(Where, TEXT("NODE_NOT_FOUND"), SeenIds.Contains(ToRef)
+				? FString::Printf(TEXT("'%s' was not created (see its own error), so this wire could not be checked."), *ToRef)
+				: FString::Printf(TEXT("'%s' is neither an id in 'nodes', an existing node, nor \"material\"."), *ToRef));
+		}
+		else if (!UMaterialEditingLibrary::ConnectMaterialExpressions(FromExpr, FromOutput, ToExpr, ToInput))
+		{
+			AddProblem(Where, TEXT("CONNECTION_FAILED"), FString::Printf(TEXT("connection rejected (input '%s'). Inputs on '%s': %s"),
+				*ToInput, *ToRef, *DescribeExpressionInputs(ToExpr)));
+		}
+		else
+		{
+			++WiresMade;
+			Depth.FindOrAdd(FromRef) = FMath::Max(Depth.FindRef(FromRef), Depth.FindRef(ToRef) + 1);
+		}
+	}
+
+	// Place the new nodes in columns to the left of what they feed.
+	TMap<int32, int32> RowsInColumn;
+	for (int32 Pass = 0; Pass < NodeSpecs->Num(); ++Pass)
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *ConnectionSpecs)
+		{
+			const TSharedPtr<FJsonObject> Spec = Value->AsObject();
+			if (!Spec.IsValid()) continue;
+			FString FromRef, ToRef, Unused;
+			KismetAIPatch::SplitEndpoint(Spec->GetStringField(TEXT("from")), FromRef, Unused);
+			KismetAIPatch::SplitEndpoint(Spec->GetStringField(TEXT("to")), ToRef, Unused);
+			if (NodesById.Contains(FromRef) && NodesById.Contains(ToRef) && Depth.Contains(ToRef))
+			{
+				Depth.FindOrAdd(FromRef) = FMath::Max(Depth.FindRef(FromRef), Depth.FindRef(ToRef) + 1);
+			}
+		}
+	}
+	for (int32 Index = 0; Index < NodeSpecs->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Spec = (*NodeSpecs)[Index]->AsObject();
+		UMaterialExpression* Expr = NodesById.FindRef(Spec->GetStringField(TEXT("id")));
+		if (!Expr) continue;
+		const int32 Column = FMath::Max(Depth.FindRef(Spec->GetStringField(TEXT("id"))), 1);
+		int32 PosX = -320 * Column;
+		int32 PosY = 180 * RowsInColumn.FindOrAdd(Column)++;
+		Spec->TryGetNumberField(TEXT("pos_x"), PosX);
+		Spec->TryGetNumberField(TEXT("pos_y"), PosY);
+		Expr->MaterialExpressionEditorX = PosX;
+		Expr->MaterialExpressionEditorY = PosY;
+	}
+	for (const TSharedPtr<FJsonObject>& Report : NodeReports)
+	{
+		if (UMaterialExpression* Expr = NodesById.FindRef(Report->GetStringField(TEXT("id"))))
+		{
+			Report->SetStringField(TEXT("class"), MaterialExprFriendlyClass(Expr));
+			Report->SetStringField(TEXT("inputs"), DescribeExpressionInputs(Expr));
+			Report->SetStringField(TEXT("node_id"), Expr->GetName());
+		}
+	}
+
+	// --- 4. One compile ---
+	const bool bOperationsOk = Problems.Num() == 0;
+	bool bCompiled = false;
+	TArray<TSharedPtr<FJsonValue>> CompileErrors;
+	FKismetAIMutationOutcome Outcome = MaterialMutationEvidence(Original, Material, bEvidenceDirtyBefore, true, false);
+	if (bOperationsOk)
+	{
+		UMaterialEditingLibrary::RecompileMaterial(Material);
+		bCompiled = true;
+		Outcome = MaterialMutationEvidence(Original, Material, bEvidenceDirtyBefore, true, true);
+		if (const FMaterialResource* Resource = GetCurrentMaterialResource(Material))
+		{
+			for (const FString& Err : Resource->GetCompileErrors())
+			{
+				CompileErrors.Add(MakeShared<FJsonValueString>(Err));
+			}
+		}
+	}
+	const bool bCompileFailed = bCompiled && (Outcome.CompileStatus == EKismetAICompileStatus::Failed || CompileErrors.Num() > 0);
+
+	TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+	Data->SetStringField(TEXT("material"), Original->GetPathName());
+	Data->SetBoolField(TEXT("dry_run"), bDryRun);
+	Data->SetNumberField(TEXT("nodes_created"), NodesById.Num());
+	Data->SetNumberField(TEXT("connections_made"), WiresMade);
+	Data->SetArrayField(TEXT("problems"), Problems);
+	if (bCompiled)
+	{
+		// "unverified" = the shader compile had not finished, or there is no renderer to compile for.
+		Data->SetStringField(TEXT("compile_status"), bCompileFailed ? TEXT("failed")
+			: Outcome.CompileStatus == EKismetAICompileStatus::Succeeded ? TEXT("succeeded") : TEXT("unverified"));
+		Data->SetArrayField(TEXT("compile_errors"), CompileErrors);
+	}
+	TArray<TSharedPtr<FJsonValue>> NodeReportValues;
+	for (const TSharedPtr<FJsonObject>& Report : NodeReports)
+	{
+		NodeReportValues.Add(MakeShared<FJsonValueObject>(Report));
+	}
+
+	const bool bWouldApply = bOperationsOk && !bCompileFailed;
+	if (!bDryRun && bWouldApply)
+	{
+		SyncOpenMaterialEditor(OpenEditor, Material);
+		FString Message = TEXT("Applied as one change and compiled.");
+		if (OpenEditor)
+		{
+			// The edit went to the editor's preview copy; its Save commits it to the asset.
+			Message += TEXT(" The material is open in a Material Editor, so it was NOT saved: the change is live there and the user saves it in that window.");
+		}
+		else if (bSave)
+		{
+			KismetAIPersistence::SaveExplicitly(Original, Outcome);
+			Message += Outcome.SaveStatus == EKismetAISaveStatus::Saved ? TEXT(" Saved to disk.")
+				: TEXT(" It could NOT be saved (see outcome); the change is in memory only.");
+		}
+		AttachMutationOutcome(Data, Outcome);
+		Data->SetBoolField(TEXT("applied"), true);
+		Data->SetArrayField(TEXT("nodes"), NodeReportValues);
+		Data->SetStringField(TEXT("message"), Message);
+		return FToolExecutionResult::Success(Data, true);
+	}
+
+	// --- 5. Not kept: undo and verify ---
+	const FAtomicRestoreReport Restore = RestoreFailedAtomicBatch(Transaction, Baseline,
+		[Material]() { return KismetAIBatchRecovery::CaptureMaterial(Material); }, Material->GetOutermost(), bPackageWasDirtyBefore);
+	const bool bRestored = Restore.Status == EKismetAIRecoveryStatus::Restored;
+	if (bCompiled && Transaction.WasReverted())
+	{
+		UMaterialEditingLibrary::RecompileMaterial(Material);
+		if (bRestored)
+		{
+			Material->GetOutermost()->SetDirtyFlag(bPackageWasDirtyBefore);
+		}
+	}
+	if (OpenEditor)
+	{
+		if (UMaterialGraph* MaterialGraph = Material->MaterialGraph)
+		{
+			MaterialGraph->RebuildGraph();
+		}
+		OpenEditor->ForceRefreshExpressionPreviews();
+		OpenEditor->UpdateDetailView();
+	}
+	for (const TSharedPtr<FJsonObject>& Report : NodeReports)
+	{
+		Report->RemoveField(TEXT("node_id"));
+	}
+	AttachMutationOutcome(Data, MakeAtomicRollbackOutcome(Restore, Original->GetOutermost()->GetName(),
+		bPackageWasDirtyBefore, KismetAISavePolicy::NoAutosave));
+	AddAtomicRollbackFields(Data, Restore);
+	Data->SetBoolField(TEXT("applied"), false);
+	Data->SetBoolField(TEXT("valid"), bWouldApply && bRestored);
+	Data->SetArrayField(TEXT("nodes"), NodeReportValues);
+	FString Message;
+	if (!bRestored)
+	{
+		Message = DescribeAtomicRollback(Restore, Problems.Num(), TEXT("material"));
+	}
+	else if (bDryRun && bWouldApply)
+	{
+		Message = TEXT("Dry run passed: every setting, node, value and wire applied and the compile reported no error. Nothing was changed. Send the same patch without dry_run to apply it.");
+	}
+	else if (!bOperationsOk)
+	{
+		Message = FString::Printf(TEXT("%d problem(s), listed in 'problems'. Nothing was changed: the material was verified equal to its state before the patch. Fix them and resend the whole patch."), Problems.Num());
+	}
+	else
+	{
+		Message = TEXT("Everything applied, but the material did not compile (see compile_errors). Nothing was changed: the material was verified equal to its state before the patch. Fix the patch and resend it.");
+	}
+	Data->SetStringField(TEXT("message"), Message);
+	return FToolExecutionResult::Success(Data, bDryRun && bWouldApply && bRestored);
+}
+
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Route: POST /api/v1/create_material_instance
@@ -8295,6 +8716,34 @@ FToolExecutionResult FKismetAIModule::DoEditGraph(const TSharedPtr<FJsonObject>&
 
 			FString ValidationError;
 			UObject* NewDefaultObject = nullptr;
+			// A Key pin stores the bare key name ("W"). The struct form (KeyName="W")
+			// passes the schema check and is then stored as a broken value, so it is
+			// unwrapped here, and an unknown key name is refused.
+			const bool bIsKeyPin = PinCategory == UEdGraphSchema_K2::PC_Struct
+				&& TargetPin->PinType.PinSubCategoryObject.Get() == FKey::StaticStruct();
+			if (bIsKeyPin)
+			{
+				FString KeyName = Value.TrimStartAndEnd();
+				if (KeyName.StartsWith(TEXT("(")))
+				{
+					KeyName = KeyName.Mid(1);
+					KeyName.RemoveFromEnd(TEXT(")"));
+					KeyName.RemoveFromStart(TEXT("KeyName="), ESearchCase::IgnoreCase);
+				}
+				KeyName = KeyName.TrimStartAndEnd().TrimQuotes();
+				if (KeyName.IsEmpty() || KeyName.Equals(TEXT("None"), ESearchCase::IgnoreCase))
+				{
+					Value = TEXT("None");
+				}
+				else if (FKey(*KeyName).IsValid())
+				{
+					Value = KeyName;
+				}
+				else
+				{
+					ValidationError = FString::Printf(TEXT("'%s' is not a key name. Use the bare key name, e.g. W, SpaceBar, LeftMouseButton, Gamepad_FaceButton_Bottom."), *KeyName);
+				}
+			}
 			if (bIsObjectPin && !Value.IsEmpty() && Value != TEXT("None"))
 			{
 				NewDefaultObject = LoadObject<UObject>(nullptr, *Value);
@@ -8356,9 +8805,22 @@ FToolExecutionResult FKismetAIModule::DoEditGraph(const TSharedPtr<FJsonObject>&
 			{
 				TargetPin->DefaultValue = Value;
 			}
+			// Read the value back: a default that was accepted but not stored must not
+			// be reported as set. (Text and object pins store theirs elsewhere.)
+			const FString StoredValue = TargetPin->GetDefaultAsString();
+			if (PinCategory != UEdGraphSchema_K2::PC_Text && !bIsObjectPin && !Value.IsEmpty() && StoredValue.IsEmpty())
+			{
+				ResultObj->SetBoolField(TEXT("success"), false);
+				ResultObj->SetStringField(TEXT("error_code"), TEXT("DEFAULT_NOT_STORED"));
+				ResultObj->SetStringField(TEXT("error"), FString::Printf(TEXT("%s.%s accepted '%s' but stored nothing. Check the value's format for pin type '%s'."),
+					*NodeName, *PinName, *Value, *PinCategory.ToString()));
+				ErrorCount++;
+				ResultsArray.Add(MakeShared<FJsonValueObject>(ResultObj));
+				continue;
+			}
 			ResultObj->SetBoolField(TEXT("success"), true);
 			ResultObj->SetStringField(TEXT("previous_value"), PreviousValue);
-			ResultObj->SetStringField(TEXT("new_value"), TargetPin->GetDefaultAsString());
+			ResultObj->SetStringField(TEXT("new_value"), StoredValue);
 			SuccessCount++;
 		}
 		else if (Action == TEXT("delete_node"))
@@ -8614,6 +9076,14 @@ FToolExecutionResult FKismetAIModule::DoEditGraph(const TSharedPtr<FJsonObject>&
 		Data->SetArrayField(TEXT("results"), ResultsArray);
 		Data->SetStringField(TEXT("message"), DescribeAtomicRollback(Restore, ErrorCount, TEXT("graph")));
 		return FToolExecutionResult::Success(Data, false);
+	}
+
+	// Inside patch_blueprint the patch owns the rollback, the compile and the save.
+	if (bDeferGraphFinalize)
+	{
+		TSharedPtr<FJsonObject> Deferred = MakeShared<FJsonObject>();
+		Deferred->SetArrayField(TEXT("results"), ResultsArray);
+		return FToolExecutionResult::Success(Deferred, ErrorCount == 0);
 	}
 
 	// Deliberately no auto-layout here: edit_graph only rewires/retypes
@@ -17980,17 +18450,20 @@ FToolExecutionResult FKismetAIModule::DoInsertNode(const TSharedPtr<FJsonObject>
 			FKismetAILayout::FormatNodes(Graph, NewNodes);
 		}
 	}
-	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
-
+	// Inside patch_blueprint the patch compiles and saves once, for all its nodes.
 	FCompilerResultsLog Results;
-	FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &Results);
-	const bool bCompileSuccess = (Blueprint->Status != BS_Error);
-
-	// Record the compile, then persist and record the save.
 	FKismetAIMutationOutcome Outcome = BeginMutationOutcome(bPackageWasDirtyBefore);
 	Outcome.bAppliedInMemory = true; // the node was spawned
-	RecordCompileOutcome(Outcome, Blueprint, Results);
-	AutoSaveAfterMutation(Blueprint, Outcome);
+	if (!bDeferGraphFinalize)
+	{
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &Results);
+
+		// Record the compile, then persist and record the save.
+		RecordCompileOutcome(Outcome, Blueprint, Results);
+		AutoSaveAfterMutation(Blueprint, Outcome);
+	}
+	const bool bCompileSuccess = (Blueprint->Status != BS_Error);
 
 	// --- Build response: real pins of the spawned node ---
 	TArray<TSharedPtr<FJsonValue>> PinsArr;
@@ -18066,6 +18539,569 @@ FToolExecutionResult FKismetAIModule::DoInsertNode(const TSharedPtr<FJsonObject>
 bool FKismetAIModule::HandleInsertNode(const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
 {
 	return ServeToolRoute(TEXT("insert_node"), nullptr, FKismetAICallerContext::InProcess(), Request, OnComplete);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// patch_blueprint — several new nodes, their pin values and their wires as ONE
+// checked, all-or-nothing change.
+//
+// Request: {"blueprint": "...", "graph": "EventGraph", "dry_run": false,
+//   "nodes": [{"id": "widget", "node": "Create Widget", "defaults": {"Class": "/Game/W.W_C"}}],
+//   "connections": [{"from": "K2Node_Event_0.then", "to": "widget.execute"}]}
+//
+// Everything runs inside one outermost transaction and is compiled once. The
+// change is kept only when every node, value and wire applied and the Blueprint
+// compiled; otherwise (and always for dry_run) the transaction is undone and the
+// graph verified against its pre-patch snapshot, exactly as an atomic
+// edit_blueprint batch is. A dry run therefore reports the same node, pin, wire
+// and compile errors the real call would, and leaves nothing behind.
+//
+// Nodes are spawned by DoInsertNode and wired by DoEditGraph with
+// bDeferGraphFinalize set, so the patch resolves names and validates values the
+// same way the single-step tools do, without their per-call compile and save.
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace KismetAIPatch
+{
+	static bool IsExec(const UEdGraphPin* Pin)
+	{
+		return Pin && Pin->PinType.PinCategory == UEdGraphSchema_K2::PC_Exec;
+	}
+
+	static FString DescribePin(const UEdGraphPin* Pin)
+	{
+		FString Type = Pin->PinType.PinCategory.ToString();
+		if (const UObject* Sub = Pin->PinType.PinSubCategoryObject.Get())
+		{
+			Type += FString::Printf(TEXT("<%s>"), *Sub->GetName());
+		}
+		else if (Pin->PinType.PinSubCategory != NAME_None)
+		{
+			Type += FString::Printf(TEXT("<%s>"), *Pin->PinType.PinSubCategory.ToString());
+		}
+		if (Pin->PinType.IsArray())
+		{
+			Type += TEXT("[]");
+		}
+		return FString::Printf(TEXT("%s:%s"), *Pin->PinName.ToString(), *Type);
+	}
+
+	static TArray<TSharedPtr<FJsonValue>> DescribePins(const UEdGraphNode* Node, EEdGraphPinDirection Direction)
+	{
+		TArray<TSharedPtr<FJsonValue>> Out;
+		for (const UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->Direction == Direction && !Pin->bHidden)
+			{
+				Out.Add(MakeShared<FJsonValueString>(DescribePin(Pin)));
+			}
+		}
+		return Out;
+	}
+
+	static FString ListPins(const UEdGraphNode* Node, EEdGraphPinDirection Direction)
+	{
+		TArray<FString> Names;
+		for (const UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->Direction == Direction && !Pin->bHidden)
+			{
+				Names.Add(DescribePin(Pin));
+			}
+		}
+		return Names.Num() > 0 ? FString::Join(Names, TEXT(", ")) : TEXT("(none)");
+	}
+
+	static FString Squash(const FString& In)
+	{
+		return In.Replace(TEXT(" "), TEXT("")).Replace(TEXT("_"), TEXT("")).ToLower();
+	}
+
+	// A pin by the name the model wrote: the exact pin name, then the same name
+	// ignoring case, spaces and underscores, then the label the editor shows
+	// ("Target" for self, "Return Value" for ReturnValue).
+	static UEdGraphPin* FindPinLoose(UEdGraphNode* Node, const FString& Name, EEdGraphPinDirection Direction)
+	{
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->Direction == Direction && Pin->PinName.ToString() == Name) return Pin;
+		}
+		const FString Want = Squash(Name);
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->Direction == Direction && !Pin->bHidden && Squash(Pin->PinName.ToString()) == Want) return Pin;
+		}
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->Direction == Direction && !Pin->bHidden && Squash(Pin->GetDisplayName().ToString()) == Want) return Pin;
+		}
+		return nullptr;
+	}
+
+	static UEdGraphPin* OnlyPin(UEdGraphNode* Node, EEdGraphPinDirection Direction, bool bExec)
+	{
+		UEdGraphPin* Found = nullptr;
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (!Pin || Pin->Direction != Direction || Pin->bHidden || IsExec(Pin) != bExec) continue;
+			if (bExec) return Pin; // the first exec pin is the conventional one
+			if (Found) return nullptr; // two data pins: the caller must name one
+			Found = Pin;
+		}
+		return Found;
+	}
+
+	static TSharedPtr<FJsonObject> Problem(const FString& Where, const FString& Code, const FString& Message)
+	{
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetStringField(TEXT("where"), Where);
+		Obj->SetStringField(TEXT("error_code"), Code);
+		Obj->SetStringField(TEXT("error"), Message);
+		return Obj;
+	}
+}
+
+FToolExecutionResult FKismetAIModule::DoPatchBlueprint(const TSharedPtr<FJsonObject>& Args)
+{
+	using namespace KismetAIPatch;
+
+	const TSharedPtr<FJsonObject> Body = Args;
+	if (!Body.IsValid())
+	{
+		return FToolExecutionResult::Error(400, TEXT("INVALID_JSON"), TEXT("Could not parse request body"), {});
+	}
+	FString AssetPath;
+	if (!Body->TryGetStringField(TEXT("blueprint"), AssetPath) || AssetPath.IsEmpty())
+	{
+		return FToolExecutionResult::Error(400, TEXT("MISSING_FIELD"), TEXT("'blueprint' field is required"));
+	}
+	FString GraphName;
+	Body->TryGetStringField(TEXT("graph"), GraphName);
+	bool bDryRun = false;
+	Body->TryGetBoolField(TEXT("dry_run"), bDryRun);
+	bool bKeepOnCompileError = false;
+	Body->TryGetBoolField(TEXT("keep_on_compile_error"), bKeepOnCompileError);
+	bool bAutoLayout = false;
+	Body->TryGetBoolField(TEXT("auto_layout"), bAutoLayout);
+
+	static const TArray<TSharedPtr<FJsonValue>> NoValues;
+	const TArray<TSharedPtr<FJsonValue>>* NodeSpecs = &NoValues;
+	Body->TryGetArrayField(TEXT("nodes"), NodeSpecs);
+	const TArray<TSharedPtr<FJsonValue>>* ConnectionSpecs = &NoValues;
+	Body->TryGetArrayField(TEXT("connections"), ConnectionSpecs);
+	if (NodeSpecs->Num() == 0 && ConnectionSpecs->Num() == 0)
+	{
+		return FToolExecutionResult::Error(400, TEXT("MISSING_FIELD"), TEXT("Give at least one entry in 'nodes' or 'connections'"));
+	}
+
+	UBlueprint* Blueprint = KismetAIUtils::FindBlueprint(AssetPath);
+	if (!Blueprint)
+	{
+		return FToolExecutionResult::Error(404, TEXT("BLUEPRINT_NOT_FOUND"), FString::Printf(TEXT("Blueprint not found: %s"), *AssetPath),
+			{TEXT("Use search_assets to find the correct asset path")});
+	}
+	UEdGraph* Graph = KismetAIUtils::FindGraph(Blueprint, GraphName);
+	if (!Graph)
+	{
+		return FToolExecutionResult::Error(404, TEXT("GRAPH_NOT_FOUND"), FString::Printf(TEXT("Graph not found: %s"), *GraphName));
+	}
+
+	// Ids are the model's own labels for the nodes it is adding. They must be
+	// unambiguous before anything is touched.
+	TSet<FString> ExistingNames;
+	for (const UEdGraphNode* Node : Graph->Nodes)
+	{
+		if (Node) ExistingNames.Add(Node->GetName());
+	}
+	TSet<FString> SeenIds;
+	for (int32 Index = 0; Index < NodeSpecs->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Spec = (*NodeSpecs)[Index]->AsObject();
+		const FString Id = Spec.IsValid() && Spec->HasField(TEXT("id")) ? Spec->GetStringField(TEXT("id")) : FString();
+		if (Id.IsEmpty() || Id.Contains(TEXT(".")) || !Spec->HasField(TEXT("node")))
+		{
+			return FToolExecutionResult::Error(400, TEXT("INVALID_PATCH"),
+				FString::Printf(TEXT("nodes[%d] needs an 'id' (your own label, no dots) and a 'node' (menu name). Nothing was changed."), Index));
+		}
+		if (SeenIds.Contains(Id) || ExistingNames.Contains(Id))
+		{
+			return FToolExecutionResult::Error(400, TEXT("INVALID_PATCH"),
+				FString::Printf(TEXT("nodes[%d].id '%s' is already used by %s. Pick another label. Nothing was changed."), Index, *Id,
+					SeenIds.Contains(Id) ? TEXT("an earlier entry") : TEXT("an existing node in this graph")));
+		}
+		SeenIds.Add(Id);
+	}
+
+	const bool bPackageWasDirtyBefore = KismetAIPersistence::IsPackageDirty(Blueprint);
+	UPackage* Package = Blueprint->GetOutermost();
+	const FKismetAIStateSnapshot Baseline = KismetAIBatchRecovery::CaptureGraph(Graph);
+	FKismetAIAtomicBatchScope Transaction(NSLOCTEXT("KismetAI", "PatchBlueprint", "Kismet: Patch Blueprint"));
+	if (!Transaction.CanRestore())
+	{
+		return FToolExecutionResult::Error(409, TEXT("TRANSACTION_ACTIVE"),
+			TEXT("patch_blueprint needs its own undo transaction, but another editor transaction is open (a drag or another edit in progress). Nothing was changed. Retry once the editor is idle."));
+	}
+	Graph->Modify();
+	Blueprint->Modify();
+	Transaction.Track(Blueprint);
+	Transaction.Track(Graph);
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		Transaction.Track(Node);
+	}
+
+	TArray<TSharedPtr<FJsonValue>> Problems;
+	TMap<FString, UEdGraphNode*> NodesById;
+	TArray<TSharedPtr<FJsonObject>> NodeReports;
+	TSet<UEdGraphNode*> NewNodes;
+	const FString ResolvedGraphName = Graph->GetName();
+
+	// The single-step handlers do the work; this flag makes them leave the
+	// compile, the save and their own outcome to this call.
+	TGuardValue<bool> DeferFinalize(bDeferGraphFinalize, true);
+
+	// --- 1. Spawn every node ---
+	for (int32 Index = 0; Index < NodeSpecs->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Spec = (*NodeSpecs)[Index]->AsObject();
+		const FString Id = Spec->GetStringField(TEXT("id"));
+		TSharedPtr<FJsonObject> Report = MakeShared<FJsonObject>();
+		Report->SetStringField(TEXT("id"), Id);
+		NodeReports.Add(Report);
+
+		TSharedPtr<FJsonObject> InsertBody = MakeShared<FJsonObject>();
+		InsertBody->SetStringField(TEXT("blueprint"), AssetPath);
+		InsertBody->SetStringField(TEXT("graph"), GraphName);
+		for (const TCHAR* Field : { TEXT("node"), TEXT("class"), TEXT("node_class") })
+		{
+			if (const TSharedPtr<FJsonValue>* Value = Spec->Values.Find(Field)) InsertBody->SetField(Field, *Value);
+		}
+		const FToolExecutionResult Inserted = DoInsertNode(InsertBody);
+		UEdGraphNode* NewNode = nullptr;
+		if (Inserted.bSuccess && Inserted.Data.IsValid())
+		{
+			const FString RealName = Inserted.Data->GetStringField(TEXT("node_name"));
+			for (UEdGraphNode* Node : Graph->Nodes)
+			{
+				if (Node && Node->GetName() == RealName) { NewNode = Node; break; }
+			}
+		}
+		if (!NewNode)
+		{
+			const FString Where = FString::Printf(TEXT("nodes[%d] (%s)"), Index, *Id);
+			Problems.Add(MakeShared<FJsonValueObject>(Problem(Where,
+				Inserted.ErrorCode.IsEmpty() ? TEXT("SPAWN_FAILED") : Inserted.ErrorCode,
+				Inserted.Message.IsEmpty() ? TEXT("The node could not be created.") : Inserted.Message)));
+			Report->SetBoolField(TEXT("success"), false);
+			continue;
+		}
+		NodesById.Add(Id, NewNode);
+		NewNodes.Add(NewNode);
+		Report->SetBoolField(TEXT("success"), true);
+		Report->SetStringField(TEXT("matched_menu_name"), Inserted.Data->GetStringField(TEXT("matched_menu_name")));
+	}
+
+	auto ResolveNode = [&NodesById, Graph](const FString& Ref) -> UEdGraphNode*
+	{
+		if (UEdGraphNode** ById = NodesById.Find(Ref)) return *ById;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (Node && Node->GetName() == Ref) return Node;
+		}
+		return nullptr;
+	};
+	auto RunEdit = [this, &AssetPath, &ResolvedGraphName](const TArray<TSharedPtr<FJsonValue>>& Ops) -> TArray<TSharedPtr<FJsonValue>>
+	{
+		if (Ops.Num() == 0) return {};
+		TSharedPtr<FJsonObject> EditBody = MakeShared<FJsonObject>();
+		EditBody->SetStringField(TEXT("blueprint"), AssetPath);
+		EditBody->SetStringField(TEXT("graph"), ResolvedGraphName);
+		EditBody->SetArrayField(TEXT("operations"), Ops);
+		const FToolExecutionResult Edited = DoEditGraph(EditBody);
+		return Edited.Data.IsValid() && Edited.Data->HasField(TEXT("results")) ? Edited.Data->GetArrayField(TEXT("results")) : TArray<TSharedPtr<FJsonValue>>();
+	};
+	// One result per operation, in order. An operation that reported nothing is a failure.
+	auto OpFailure = [](const TArray<TSharedPtr<FJsonValue>>& Results, int32 Index, FString& OutCode, FString& OutMessage) -> bool
+	{
+		const TSharedPtr<FJsonObject> Result = Results.IsValidIndex(Index) ? Results[Index]->AsObject() : nullptr;
+		if (Result.IsValid() && Result->HasField(TEXT("success")) && Result->GetBoolField(TEXT("success"))) return false;
+		OutCode = Result.IsValid() && Result->HasField(TEXT("error_code")) ? Result->GetStringField(TEXT("error_code")) : TEXT("OPERATION_FAILED");
+		OutMessage = Result.IsValid() && Result->HasField(TEXT("error")) ? Result->GetStringField(TEXT("error")) : TEXT("The operation reported no result.");
+		return true;
+	};
+
+	// --- 2. Pin values. A value can change a node's pins (a Create Widget's Class
+	//     adds its exposed variables), so they go in before the wires. ---
+	struct FDefaultOp { FString Id; FString Where; TSharedPtr<FJsonObject> Op; };
+	TArray<FDefaultOp> DefaultOps;
+	for (int32 Index = 0; Index < NodeSpecs->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Spec = (*NodeSpecs)[Index]->AsObject();
+		const FString Id = Spec->GetStringField(TEXT("id"));
+		const TSharedPtr<FJsonObject>* Defaults = nullptr;
+		UEdGraphNode** NodePtr = NodesById.Find(Id);
+		if (!NodePtr || !Spec->TryGetObjectField(TEXT("defaults"), Defaults) || !Defaults || !Defaults->IsValid()) continue;
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*Defaults)->Values)
+		{
+			const FString Where = FString::Printf(TEXT("nodes[%d] (%s) defaults.%s"), Index, *Id, *Pair.Key);
+			FString Value;
+			if (!Pair.Value.IsValid() || !Pair.Value->TryGetString(Value))
+			{
+				bool bFlag = false;
+				double Number = 0.0;
+				if (Pair.Value.IsValid() && Pair.Value->TryGetBool(bFlag)) Value = bFlag ? TEXT("true") : TEXT("false");
+				else if (Pair.Value.IsValid() && Pair.Value->TryGetNumber(Number)) Value = FString::SanitizeFloat(Number);
+				else
+				{
+					Problems.Add(MakeShared<FJsonValueObject>(Problem(Where, TEXT("INVALID_DEFAULT"), TEXT("A pin value must be a string, number or boolean."))));
+					continue;
+				}
+			}
+			TSharedPtr<FJsonObject> Op = MakeShared<FJsonObject>();
+			Op->SetStringField(TEXT("action"), TEXT("set_pin_default"));
+			Op->SetStringField(TEXT("pin"), Pair.Key);
+			Op->SetStringField(TEXT("value"), Value);
+			DefaultOps.Add({ Id, Where, Op });
+		}
+	}
+	// Returns the operations that failed, with their reasons in OutProblems.
+	auto ApplyDefaults = [&](const TArray<FDefaultOp>& Pending, TArray<TSharedPtr<FJsonValue>>& OutProblems) -> TArray<FDefaultOp>
+	{
+		TArray<FDefaultOp> Ready;
+		TArray<TSharedPtr<FJsonValue>> Ops;
+		for (const FDefaultOp& Entry : Pending)
+		{
+			UEdGraphNode* Node = NodesById.FindRef(Entry.Id);
+			const FString Asked = Entry.Op->GetStringField(TEXT("pin"));
+			UEdGraphPin* Pin = Node ? FindPinLoose(Node, Asked, EGPD_Input) : nullptr;
+			if (!Pin)
+			{
+				OutProblems.Add(MakeShared<FJsonValueObject>(Problem(Entry.Where, TEXT("PIN_NOT_FOUND"),
+					FString::Printf(TEXT("No input pin '%s'. Inputs: %s"), *Asked, Node ? *ListPins(Node, EGPD_Input) : TEXT("(node missing)")))));
+				continue;
+			}
+			TSharedPtr<FJsonObject> Op = MakeShared<FJsonObject>();
+			Op->Values = Entry.Op->Values;
+			Op->SetStringField(TEXT("node"), Node->GetName());
+			Op->SetStringField(TEXT("pin"), Pin->PinName.ToString());
+			Ops.Add(MakeShared<FJsonValueObject>(Op));
+			Ready.Add(Entry);
+		}
+		TArray<FDefaultOp> Failed;
+		const TArray<TSharedPtr<FJsonValue>> Results = RunEdit(Ops);
+		for (int32 Index = 0; Index < Ready.Num(); ++Index)
+		{
+			FString Code, Message;
+			if (OpFailure(Results, Index, Code, Message))
+			{
+				OutProblems.Add(MakeShared<FJsonValueObject>(Problem(Ready[Index].Where, Code, Message)));
+				Failed.Add(Ready[Index]);
+			}
+		}
+		return Failed;
+	};
+	TArray<TSharedPtr<FJsonValue>> EarlyDefaultProblems;
+	const TArray<FDefaultOp> RetryDefaults = ApplyDefaults(DefaultOps, EarlyDefaultProblems);
+
+	// --- 3. Wires ---
+	TArray<TSharedPtr<FJsonValue>> ConnectOps;
+	TArray<FString> ConnectWhere;
+	for (int32 Index = 0; Index < ConnectionSpecs->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Spec = (*ConnectionSpecs)[Index]->AsObject();
+		const FString From = Spec.IsValid() && Spec->HasField(TEXT("from")) ? Spec->GetStringField(TEXT("from")) : FString();
+		const FString To = Spec.IsValid() && Spec->HasField(TEXT("to")) ? Spec->GetStringField(TEXT("to")) : FString();
+		const FString Where = FString::Printf(TEXT("connections[%d] (%s -> %s)"), Index, *From, *To);
+		FString FromRef, FromPinName, ToRef, ToPinName;
+		SplitEndpoint(From, FromRef, FromPinName);
+		SplitEndpoint(To, ToRef, ToPinName);
+		UEdGraphNode* FromNode = ResolveNode(FromRef);
+		UEdGraphNode* ToNode = ResolveNode(ToRef);
+		if (!FromNode || !ToNode)
+		{
+			const FString& Missing = !FromNode ? FromRef : ToRef;
+			Problems.Add(MakeShared<FJsonValueObject>(Problem(Where, TEXT("NODE_NOT_FOUND"), SeenIds.Contains(Missing)
+				? FString::Printf(TEXT("'%s' was not created (see its own error), so this wire could not be checked."), *Missing)
+				: FString::Printf(TEXT("'%s' is neither an id in 'nodes' nor an existing node in this graph."), *Missing))));
+			continue;
+		}
+		// A missing pin name means the obvious pin: exec to exec, or the node's only data output.
+		UEdGraphPin* FromPin = FromPinName.IsEmpty() ? nullptr : FindPinLoose(FromNode, FromPinName, EGPD_Output);
+		UEdGraphPin* ToPin = ToPinName.IsEmpty() ? nullptr : FindPinLoose(ToNode, ToPinName, EGPD_Input);
+		if (FromPinName.IsEmpty())
+		{
+			const bool bExec = ToPinName.IsEmpty() || IsExec(ToPin);
+			FromPin = OnlyPin(FromNode, EGPD_Output, bExec);
+		}
+		if (ToPinName.IsEmpty() && IsExec(FromPin))
+		{
+			ToPin = OnlyPin(ToNode, EGPD_Input, true);
+		}
+		if (!FromPin || !ToPin)
+		{
+			FString Message;
+			if (!FromPin) Message += FString::Printf(TEXT("No output pin '%s' on '%s'. Outputs: %s. "), *FromPinName, *FromRef, *ListPins(FromNode, EGPD_Output));
+			if (!ToPin) Message += FString::Printf(TEXT("No input pin '%s' on '%s'. Inputs: %s."), *ToPinName, *ToRef, *ListPins(ToNode, EGPD_Input));
+			Problems.Add(MakeShared<FJsonValueObject>(Problem(Where, TEXT("PIN_NOT_FOUND"), Message.TrimEnd())));
+			continue;
+		}
+		TSharedPtr<FJsonObject> Op = MakeShared<FJsonObject>();
+		Op->SetStringField(TEXT("action"), TEXT("connect"));
+		Op->SetStringField(TEXT("source_node"), FromNode->GetName());
+		Op->SetStringField(TEXT("source_pin"), FromPin->PinName.ToString());
+		Op->SetStringField(TEXT("target_node"), ToNode->GetName());
+		Op->SetStringField(TEXT("target_pin"), ToPin->PinName.ToString());
+		ConnectOps.Add(MakeShared<FJsonValueObject>(Op));
+		ConnectWhere.Add(Where);
+	}
+	const TArray<TSharedPtr<FJsonValue>> ConnectResults = RunEdit(ConnectOps);
+	int32 WiresMade = 0;
+	for (int32 Index = 0; Index < ConnectOps.Num(); ++Index)
+	{
+		FString Code, Message;
+		if (OpFailure(ConnectResults, Index, Code, Message))
+		{
+			Problems.Add(MakeShared<FJsonValueObject>(Problem(ConnectWhere[Index], Code, Message)));
+		}
+		else
+		{
+			++WiresMade;
+		}
+	}
+
+	// A value refused before the wires can be valid after them: a wildcard pin
+	// has no type until something is connected. Only the second answer counts.
+	for (const TSharedPtr<FJsonValue>& Early : EarlyDefaultProblems)
+	{
+		const FString Where = Early->AsObject()->GetStringField(TEXT("where"));
+		if (!RetryDefaults.ContainsByPredicate([&Where](const FDefaultOp& Retry) { return Retry.Where == Where; }))
+		{
+			Problems.Add(Early);
+		}
+	}
+	ApplyDefaults(RetryDefaults, Problems);
+
+	// The pins as they are now, after values and wires reshaped them. Captured
+	// before any rollback, which destroys the nodes.
+	for (const TSharedPtr<FJsonObject>& Report : NodeReports)
+	{
+		if (UEdGraphNode* Node = NodesById.FindRef(Report->GetStringField(TEXT("id"))))
+		{
+			Report->SetStringField(TEXT("node_class"), Node->GetClass()->GetName());
+			Report->SetArrayField(TEXT("inputs"), DescribePins(Node, EGPD_Input));
+			Report->SetArrayField(TEXT("outputs"), DescribePins(Node, EGPD_Output));
+			Report->SetStringField(TEXT("node_name"), Node->GetName());
+		}
+	}
+
+	// --- 4. One compile for the whole patch ---
+	const bool bOperationsOk = Problems.Num() == 0;
+	bool bCompiled = false;
+	bool bCompileOk = false;
+	FCompilerResultsLog CompileResults;
+	TArray<TSharedPtr<FJsonValue>> CompileMessages;
+	if (bOperationsOk)
+	{
+		if (bAutoLayout && NewNodes.Num() > 0)
+		{
+			FKismetAILayout::FormatNodes(Graph, NewNodes);
+		}
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &CompileResults);
+		bCompiled = true;
+		bCompileOk = Blueprint->Status != BS_Error;
+		for (const TSharedRef<FTokenizedMessage>& Message : CompileResults.Messages)
+		{
+			const EMessageSeverity::Type Severity = Message->GetSeverity();
+			if (Severity != EMessageSeverity::Error && Severity != EMessageSeverity::Warning) continue;
+			TSharedPtr<FJsonObject> MsgObj = MakeShared<FJsonObject>();
+			MsgObj->SetStringField(TEXT("severity"), Severity == EMessageSeverity::Error ? TEXT("error") : TEXT("warning"));
+			MsgObj->SetStringField(TEXT("message"), Message->ToText().ToString());
+			CompileMessages.Add(MakeShared<FJsonValueObject>(MsgObj));
+		}
+	}
+
+	TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
+	Data->SetBoolField(TEXT("dry_run"), bDryRun);
+	Data->SetNumberField(TEXT("nodes_created"), NodesById.Num());
+	Data->SetNumberField(TEXT("connections_made"), WiresMade);
+	Data->SetArrayField(TEXT("problems"), Problems);
+	if (bCompiled)
+	{
+		Data->SetBoolField(TEXT("compile_success"), bCompileOk);
+		Data->SetArrayField(TEXT("compile_messages"), CompileMessages);
+	}
+	TArray<TSharedPtr<FJsonValue>> NodeReportValues;
+	for (const TSharedPtr<FJsonObject>& Report : NodeReports)
+	{
+		NodeReportValues.Add(MakeShared<FJsonValueObject>(Report));
+	}
+
+	const bool bWouldApply = bOperationsOk && (bCompileOk || bKeepOnCompileError);
+	if (!bDryRun && bWouldApply)
+	{
+		FKismetAIMutationOutcome Outcome = BeginMutationOutcome(bPackageWasDirtyBefore);
+		Outcome.bAppliedInMemory = true;
+		RecordCompileOutcome(Outcome, Blueprint, CompileResults);
+		AutoSaveAfterMutation(Blueprint, Outcome);
+		AttachMutationOutcome(Data, Outcome);
+		Data->SetBoolField(TEXT("applied"), true);
+		Data->SetArrayField(TEXT("nodes"), NodeReportValues);
+		Data->SetStringField(TEXT("message"), bCompileOk
+			? TEXT("Applied as one change and compiled. Use each node's node_name for any later edit_blueprint.")
+			: TEXT("Applied and kept although the Blueprint does not compile (keep_on_compile_error). Fix the compile errors next."));
+		return FToolExecutionResult::Success(Data, true);
+	}
+
+	// --- 5. Not kept: undo the whole patch and prove the graph is as it was ---
+	const FAtomicRestoreReport Restore = RestoreFailedAtomicBatch(Transaction, Baseline,
+		[Graph]() { return KismetAIBatchRecovery::CaptureGraph(Graph); }, Package, bPackageWasDirtyBefore);
+	const bool bRestored = Restore.Status == EKismetAIRecoveryStatus::Restored;
+	if (bRestored)
+	{
+		Graph->NotifyGraphChanged();
+	}
+	if (bCompiled && Transaction.WasReverted())
+	{
+		// The generated class was built from the patched graph. Build it again
+		// from the restored one, then put the package's dirty flag back.
+		FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::SkipGarbageCollection);
+		if (bRestored)
+		{
+			Package->SetDirtyFlag(bPackageWasDirtyBefore);
+		}
+	}
+	// The restored graph no longer has these nodes, so their names mean nothing.
+	for (const TSharedPtr<FJsonObject>& Report : NodeReports)
+	{
+		Report->RemoveField(TEXT("node_name"));
+	}
+	AttachMutationOutcome(Data, MakeAtomicRollbackOutcome(Restore, Package->GetName(), bPackageWasDirtyBefore,
+		KismetAISavePolicy::AutosaveEvenIfCompileFailed));
+	AddAtomicRollbackFields(Data, Restore);
+	Data->SetBoolField(TEXT("applied"), false);
+	Data->SetBoolField(TEXT("valid"), bWouldApply && bRestored);
+	Data->SetArrayField(TEXT("nodes"), NodeReportValues);
+
+	FString Message;
+	if (!bRestored)
+	{
+		Message = DescribeAtomicRollback(Restore, Problems.Num(), TEXT("graph"));
+	}
+	else if (bDryRun && bWouldApply)
+	{
+		Message = TEXT("Dry run passed: every node, value and wire applied and the Blueprint compiled. Nothing was changed. Send the same patch without dry_run to apply it.");
+	}
+	else if (!bOperationsOk)
+	{
+		Message = FString::Printf(TEXT("%d problem(s), listed in 'problems'. Nothing was changed: the graph was verified equal to its state before the patch. Fix them using the pins listed under 'nodes' and resend the whole patch."), Problems.Num());
+	}
+	else
+	{
+		Message = TEXT("Every node, value and wire applied, but the Blueprint did not compile (see compile_messages). Nothing was changed: the graph was verified equal to its state before the patch. Fix the patch and resend it, or pass keep_on_compile_error=true to keep it and fix it in place.");
+	}
+	Data->SetStringField(TEXT("message"), Message);
+	return FToolExecutionResult::Success(Data, bDryRun && bWouldApply && bRestored);
 }
 
 

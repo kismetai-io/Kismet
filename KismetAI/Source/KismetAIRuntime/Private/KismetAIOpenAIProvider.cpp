@@ -315,13 +315,27 @@ TSharedPtr<FJsonObject> FOpenAIProvider::BuildRequestBody(
 	Body->SetStringField(TEXT("model"), WireModel);
 	Body->SetBoolField(TEXT("stream"), true);
 	Body->SetNumberField(TEXT("max_output_tokens"), Config.MaxTokens);
-	Body->SetStringField(TEXT("instructions"), SystemPrompt);
+	// The Codex backend never serves `instructions` from its prompt cache: in
+	// measured runs exactly that many tokens were billed uncached on every turn,
+	// while tools and earlier input were cached. There the prompt travels as the
+	// first input message, which is cached like the rest of the conversation.
+	const bool bSystemPromptAsMessage = ProfileFor(Config).bSystemPromptAsMessage && !SystemPrompt.IsEmpty();
+	Body->SetStringField(TEXT("instructions"), bSystemPromptAsMessage
+		? TEXT("You are Kismet, an AI agent working inside the Unreal Editor. Your full instructions are in the first developer message. Follow them.")
+		: *SystemPrompt);
 	// A backend that keeps no responses (the Codex one refuses store:true) is told
 	// so, and returns reasoning as encrypted content instead of stored items.
 	if (ProfileFor(Config).bResponsesStateless)
 	{
 		Body->SetBoolField(TEXT("store"), false);
 		Body->SetArrayField(TEXT("include"), { MakeShared<FJsonValueString>(TEXT("reasoning.encrypted_content")) });
+	}
+
+	// Without a key the backend may route a session's requests to machines that
+	// do not hold its prefix, and every turn pays the full input price.
+	if (ProfileFor(Config).bPromptCacheKey && !Config.PromptCacheKey.IsEmpty())
+	{
+		Body->SetStringField(TEXT("prompt_cache_key"), Config.PromptCacheKey);
 	}
 
 	// ── Reasoning vs. non-reasoning ───────────────────────────────────────
@@ -360,7 +374,7 @@ TSharedPtr<FJsonObject> FOpenAIProvider::BuildRequestBody(
 	OutShape.bThinkingEnabled = false;
 
 	// ── Tools transform: Anthropic shape -> OpenAI Responses shape ─────────
-	// input_schema -> parameters; add type:"function"; omit strict
+	// input_schema -> parameters; add type:"function" and strict:false
 	TArray<TSharedPtr<FJsonValue>> OpenAITools;
 	for (const TSharedPtr<FJsonValue>& ToolValue : Tools)
 	{
@@ -392,7 +406,9 @@ TSharedPtr<FJsonObject> FOpenAIProvider::BuildRequestBody(
 		OpenAITool->SetStringField(TEXT("name"), ToolName);
 		OpenAITool->SetStringField(TEXT("description"), ToolDesc);
 		OpenAITool->SetObjectField(TEXT("parameters"), Schema);
-		// "strict" is omitted
+		// Omitted, the Responses API tries to make the schema strict, where every
+		// property is required: the model then fills in optional arguments.
+		OpenAITool->SetBoolField(TEXT("strict"), false);
 
 		OpenAITools.Add(MakeShared<FJsonValueObject>(OpenAITool));
 	}
@@ -407,6 +423,13 @@ TSharedPtr<FJsonObject> FOpenAIProvider::BuildRequestBody(
 	// ── input[] translation ────────────────────────────────────────────────
 	// AS1: full message history resent every call (stateless multi-turn)
 	TArray<TSharedPtr<FJsonValue>> InputItems;
+	if (bSystemPromptAsMessage)
+	{
+		TSharedPtr<FJsonObject> Item = MakeShared<FJsonObject>();
+		Item->SetStringField(TEXT("role"), TEXT("developer"));
+		Item->SetStringField(TEXT("content"), SystemPrompt);
+		InputItems.Add(MakeShared<FJsonValueObject>(Item));
+	}
 	for (const TSharedPtr<FJsonValue>& MsgValue : Messages)
 	{
 		const TSharedPtr<FJsonObject>* MsgObjPtr = nullptr;
@@ -431,6 +454,12 @@ TArray<FString> FOpenAIProvider::GetExtraCurlHeaders(
 	// If empty, still emit the header — the upstream will 401.
 	const FKismetAIProviderProfile& Effective = ProfileFor(Config);
 	TArray<FString> Headers = KismetAIProviders::BuildAuthHeaders(Config, Effective);
+	// The ChatGPT backend takes cache affinity from this header, not from the
+	// body's prompt_cache_key (openai/codex, core/src/client.rs).
+	if (Effective.SignIn == EKismetAISignInFlow::OpenAICodex && !Config.PromptCacheKey.IsEmpty())
+	{
+		Headers.Add(FString::Printf(TEXT("session-id: %s"), *Config.PromptCacheKey));
+	}
 	if (Effective.Id != TEXT("openai"))
 	{
 		return Headers;  // organization/project headers are OpenAI-account specific
