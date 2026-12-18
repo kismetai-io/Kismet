@@ -67,6 +67,10 @@ namespace KismetAIApiFailure
 	// and whether the provider had started answering (ResponseCode 200).
 	KISMETAIRUNTIME_API FString TransportMessage(int32 ExitCode, int32 ResponseCode);
 
+	// The same for a local or custom server that accepted the request and then
+	// ran into a time limit: the model was slow, the connection was fine.
+	KISMETAIRUNTIME_API FString LocalTimeoutMessage(int32 ResponseCode, int32 IdleSeconds, int32 CeilingSeconds);
+
 	// How many retries a failed attempt gets. A failure that repeats exactly
 	// (a TLS interception, a stream this client cannot read, an error the
 	// provider sends inside a 200 stream) burned six requests in about twenty

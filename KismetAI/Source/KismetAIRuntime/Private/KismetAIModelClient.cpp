@@ -4,6 +4,7 @@
 #include "KismetAIModelClient.h"
 #include "KismetAIApiFailure.h"
 #include "KismetAIModelDiscovery.h"
+#include "KismetAIModelRegistry.h"
 #include "KismetAIProviderProfile.h"
 #include "KismetAIModelCatalog.h"
 #include "KismetAIRequestBudget.h"
@@ -194,6 +195,12 @@ FString FKismetAICurlModelClient::GetProviderName() const
 	return Provider.IsValid() ? Provider->GetName() : FString();
 }
 
+int32 FKismetAICurlModelClient::RefreshLoadedContext(const FKismetAIAgentConfig& InConfig, bool bRunStart)
+{
+	const FKismetAIAgentConfig Config = FModelCallRequest::SnapshotConfig(InConfig);
+	return FKismetAIModelRegistry::Get().RefreshLoadedContext(Config, KismetAIProviders::ResolveProfile(Config), bRunStart);
+}
+
 FString FKismetAICurlModelClient::GetApiType() const
 {
 	const FKismetAIProviderProfile* Profile = FKismetAIProviderRegistry::Get().Find(ProviderProfileId);
@@ -233,12 +240,27 @@ FString FKismetAICurlModelClient::BuildCurlConfigFile(const TArray<FString>& Hea
 	return Out;
 }
 
+int32 FKismetAICurlModelClient::IdleTimeoutFor(const FKismetAIAgentConfig& Config)
+{
+	return KismetAIProviders::IsSelfHosted(KismetAIProviders::ResolveProfile(Config))
+		? FMath::Clamp(Config.LocalIdleTimeoutSeconds, FKismetAIAgentConfig::MinLocalIdleTimeoutSeconds,
+			FKismetAIAgentConfig::MaxLocalIdleTimeoutSeconds)
+		: CloudIdleTimeoutSeconds;
+}
+
+int32 FKismetAICurlModelClient::MaxCallSecondsFor(const FKismetAIAgentConfig& Config)
+{
+	return KismetAIProviders::IsSelfHosted(KismetAIProviders::ResolveProfile(Config))
+		? IdleTimeoutFor(Config) + MaxCallSeconds : MaxCallSeconds;
+}
+
 FString FKismetAICurlModelClient::BuildCurlArgs(
 	const FString& Url,
 	const FString& ConfigPath,
 	const FString& BodyPath,
 	const FString& OutputPath,
-	int32 IdleTimeoutSeconds)
+	int32 IdleTimeoutSeconds,
+	int32 CeilingSeconds)
 {
 	// Timeouts. A fixed --max-time 300 used to end every call at five minutes,
 	// streaming or not: a long reasoning turn or a slow local model was cut
@@ -248,6 +270,7 @@ FString FKismetAICurlModelClient::BuildCurlArgs(
 	// stream that keeps sending (thinking deltas, pings) runs as long as it
 	// needs. --max-time stays as a ceiling for a stream that never ends.
 	IdleTimeoutSeconds = FMath::Max(IdleTimeoutSeconds, 30);
+	CeilingSeconds = FMath::Max(CeilingSeconds, IdleTimeoutSeconds);
 	// Double-quoted args, split by CreateProc (not /bin/sh) — see CallLLMOnce.
 	return FString::Printf(
 		TEXT("-sS --no-buffer --connect-timeout %d --speed-limit 1 --speed-time %d --max-time %d -X POST \"%s\" ")
@@ -255,7 +278,7 @@ FString FKismetAICurlModelClient::BuildCurlArgs(
 		TEXT("-d \"@%s\" ")
 		TEXT("-o \"%s\" ")
 		TEXT("-w \"%%{http_code} %%{time_connect}\""),
-		ConnectTimeoutSeconds, IdleTimeoutSeconds, MaxCallSeconds, *Url, *ConfigPath, *BodyPath, *OutputPath);
+		ConnectTimeoutSeconds, IdleTimeoutSeconds, CeilingSeconds, *Url, *ConfigPath, *BodyPath, *OutputPath);
 }
 
 TSharedPtr<FJsonObject> FKismetAICurlModelClient::ParseErrorJson(const FString& Body)
@@ -415,8 +438,7 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 	// shell-wrapped invocation had (any single quote inside Url, BodyPath, or
 	// a header value terminated the quoted region).
 	const FString Args = BuildCurlArgs(Url, ConfigPath, BodyPath, OutputPath,
-		KismetAIProviders::IsSelfHosted(KismetAIProviders::ResolveProfile(Config))
-			? SelfHostedIdleTimeoutSeconds : CloudIdleTimeoutSeconds);
+		IdleTimeoutFor(Config), MaxCallSecondsFor(Config));
 
 #if PLATFORM_WINDOWS
 	// Windows ships curl.exe in System32 since Windows 10 1803.
@@ -567,7 +589,8 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 	// parser cannot dispatch until it sees one.
 	Decoder.Finish();
 
-	FModelCallOutcome Outcome = ClassifyAttempt(*Provider, *State, RawOutput, ExitCode, ResponseCode, bExecOk, bCancelled, ConnectSeconds);
+	FModelCallOutcome Outcome = ClassifyAttempt(*Provider, *State, RawOutput, ExitCode, ResponseCode, bExecOk, bCancelled, ConnectSeconds,
+		KismetAIProviders::IsSelfHosted(KismetAIProviders::ResolveProfile(Config)) ? IdleTimeoutFor(Config) : 0);
 	Outcome.EffectiveMaxTokens = Config.MaxTokens;
 	Outcome.AttemptCount = 1;
 	return Outcome;
@@ -600,11 +623,45 @@ void FKismetAIStreamDecoder::Finish()
 	DispatchPending();
 }
 
+bool FKismetAIStreamDecoder::CarriesModelOutput(const FKismetAISSEEvent& Event)
+{
+	FString Type = Event.EventType;
+	if (Type.IsEmpty()) { Event.Data->TryGetStringField(TEXT("type"), Type); }
+	// Anthropic Messages, then OpenAI Responses (reasoning, text and tool items).
+	if (Type.StartsWith(TEXT("content_block_")) || Type.StartsWith(TEXT("response.output_"))
+		|| Type.StartsWith(TEXT("response.reasoning_")) || Type.StartsWith(TEXT("response.function_call_")))
+	{
+		return true;
+	}
+	// OpenAI Chat: some servers open with a role-only chunk before any token.
+	const TArray<TSharedPtr<FJsonValue>>* Choices = nullptr;
+	if (!Event.Data->TryGetArrayField(TEXT("choices"), Choices)) { return false; }
+	for (const TSharedPtr<FJsonValue>& Choice : *Choices)
+	{
+		const TSharedPtr<FJsonObject>* ChoiceObj = nullptr;
+		const TSharedPtr<FJsonObject>* Delta = nullptr;
+		if (!Choice.IsValid() || !Choice->TryGetObject(ChoiceObj) || !(*ChoiceObj)->TryGetObjectField(TEXT("delta"), Delta)) { continue; }
+		for (const TCHAR* Field : { TEXT("content"), TEXT("reasoning_content"), TEXT("reasoning") })
+		{
+			FString Text;
+			if ((*Delta)->TryGetStringField(Field, Text) && !Text.IsEmpty()) { return true; }
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Calls = nullptr;
+		if ((*Delta)->TryGetArrayField(TEXT("tool_calls"), Calls) && Calls->Num() > 0) { return true; }
+	}
+	return false;
+}
+
 void FKismetAIStreamDecoder::DispatchPending()
 {
 	for (const FKismetAISSEEvent& Event : Parser.DequeueEvents())
 	{
 		if (!Event.Data.IsValid()) { continue; }
+		if (!bOutputReported && Callbacks.OnFirstOutput && CarriesModelOutput(Event))
+		{
+			bOutputReported = true;
+			Callbacks.OnFirstOutput();
+		}
 		FString DeltaText;
 		const bool bIsTextDelta = State.ProcessEvent(Event.EventType, Event.Data, DeltaText);
 		if (bIsTextDelta && Callbacks.OnTextDelta)
@@ -626,7 +683,8 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 	int32 ResponseCode,
 	bool bExecOk,
 	bool bCancelled,
-	double ConnectSeconds)
+	double ConnectSeconds,
+	int32 LocalIdleTimeoutSeconds)
 {
 	const bool bHttpSuccess = bExecOk && ExitCode == 0 && ResponseCode > 0 && !bCancelled;
 
@@ -646,6 +704,14 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 	// After a timeout/disconnect the provider may have processed the request even
 	// when curl never received its status. DNS/TCP-connect failures sent nothing.
 	Outcome.bUsageIncomplete |= bExecOk && ExitCode != 0 && ExitCode != 6 && ExitCode != 7 && !bUsageComplete;
+
+	// time_connect is 0 when the server never accepted the connection; that is
+	// an address or network problem, not a slow model.
+	Outcome.bLocalModelTimeout = LocalIdleTimeoutSeconds > 0 && bExecOk && !bCancelled && ConnectSeconds != 0.0
+		&& KismetAIApiFailure::ReasonForCurlExit(ExitCode) == TEXT("network_timeout");
+	const FString TransportMessage = Outcome.bLocalModelTimeout
+		? KismetAIApiFailure::LocalTimeoutMessage(ResponseCode, LocalIdleTimeoutSeconds, LocalIdleTimeoutSeconds + MaxCallSeconds)
+		: KismetAIApiFailure::TransportMessage(ExitCode, ResponseCode);
 
 	if (ResponseCode != 200 || !bHttpSuccess)
 	{
@@ -670,7 +736,8 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 			Outcome.ErrorType = bProviderError && !StreamCode.IsEmpty() ? StreamCode
 				: (Network.IsEmpty() ? FString(TEXT("connection_error")) : Network);
 			Outcome.ErrorMessage = bProviderError && !StreamMessage.IsEmpty() ? StreamMessage
-				: KismetAIApiFailure::TransportMessage(ExitCode, ResponseCode);
+				: TransportMessage;
+			if (bProviderError) Outcome.bLocalModelTimeout = false;
 			Outcome.Result = Outcome.ErrorType == TEXT("malformed_tool_arguments")
 				? EModelCallResult::FatalError : EModelCallResult::RetryableError;
 			KismetAIApiFailure::MarkAttempt(Outcome, bExecOk, ExitCode, ResponseCode, ConnectSeconds);
@@ -689,7 +756,7 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 		// say which kind of network failure it was instead of raw curl output.
 		if (Outcome.ErrorMessage.IsEmpty() && ExitCode != 0)
 		{
-			Outcome.ErrorMessage = KismetAIApiFailure::TransportMessage(ExitCode, ResponseCode);
+			Outcome.ErrorMessage = TransportMessage;
 			if (Outcome.ErrorType.IsEmpty())
 			{
 				const FString Network = KismetAIApiFailure::ReasonForCurlExit(ExitCode);

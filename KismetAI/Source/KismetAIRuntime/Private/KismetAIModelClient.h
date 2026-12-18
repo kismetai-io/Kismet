@@ -32,12 +32,14 @@ public:
 
 private:
 	void DispatchPending();
+	static bool CarriesModelOutput(const FKismetAISSEEvent& Event);
 
 	ILLMStreamState& State;
 	const FModelCallbacks& Callbacks;
 	FKismetAISSEParser Parser;
 	bool bLastByteWasNewline = true;
 	bool bAnyBytes = false;
+	bool bOutputReported = false;
 };
 
 // Production client: curl subprocess + the provider's SSE stream state.
@@ -52,6 +54,7 @@ public:
 	virtual FModelCallOutcome CallWithRetry(const FModelCallRequest& Request, const FModelCallbacks& Callbacks) override;
 	virtual void Cancel() override;
 	virtual FString GetProviderName() const override;
+	virtual int32 RefreshLoadedContext(const FKismetAIAgentConfig& Config, bool bRunStart) override;
 	virtual FString GetProviderProfileId() const override { return ProviderProfileId; }
 	virtual FString GetApiType() const override;
 	virtual int32 CacheTtlSeconds() const override;
@@ -62,14 +65,18 @@ public:
 	static FString BuildCurlConfigFile(const TArray<FString>& Headers);
 	static constexpr int32 ConnectTimeoutSeconds = 10;
 	// Seconds with no bytes from the provider (before the first byte or
-	// mid-stream) before the call is abandoned. Local servers get longer: a
-	// large prompt on a CPU-bound model can take minutes to the first token.
+	// mid-stream) before the call is abandoned. Local servers get longer, from
+	// Config.LocalIdleTimeoutSeconds: they send nothing while they read the
+	// prompt, which can take many minutes on a slow machine.
 	static constexpr int32 CloudIdleTimeoutSeconds = 300;
-	static constexpr int32 SelfHostedIdleTimeoutSeconds = 900;
-	// Ceiling for one call that keeps streaming.
+	// Ceiling for one call that keeps streaming. A local call gets this on top
+	// of its idle limit, so a long wait never uses up the time to answer.
 	static constexpr int32 MaxCallSeconds = 3600;
+	static int32 IdleTimeoutFor(const FKismetAIAgentConfig& Config);
+	static int32 MaxCallSecondsFor(const FKismetAIAgentConfig& Config);
 	static FString BuildCurlArgs(const FString& Url, const FString& ConfigPath,
-		const FString& BodyPath, const FString& OutputPath, int32 IdleTimeoutSeconds = CloudIdleTimeoutSeconds);
+		const FString& BodyPath, const FString& OutputPath, int32 IdleTimeoutSeconds = CloudIdleTimeoutSeconds,
+		int32 CeilingSeconds = MaxCallSeconds);
 	static FString MakeCallScratchDir();
 	// Status and time_connect from curl's -w output ("<http_code> <time_connect>").
 	// The pipe also carries stderr, so an error line may come first: only the last
@@ -85,9 +92,11 @@ public:
 	// Everything Call does after the transport finished: turn the provider's
 	// decoded stream state, the raw body, curl's exit code and the HTTP status
 	// into an outcome. Partial tool calls never become a Success here.
+	// LocalIdleTimeoutSeconds is the limit a self-hosted call ran with, 0 for a
+	// cloud call: it decides what a timeout tells the user.
 	static FModelCallOutcome ClassifyAttempt(const ILLMProvider& Provider, const ILLMStreamState& State,
 		const FString& RawOutput, int32 ExitCode, int32 ResponseCode, bool bExecOk, bool bCancelled,
-		double ConnectSeconds = -1.0);
+		double ConnectSeconds = -1.0, int32 LocalIdleTimeoutSeconds = 0);
 
 	// The retry policy CallWithRetry runs, with the single attempt and the
 	// cancellation flag supplied by the caller. CallWithRetry is exactly

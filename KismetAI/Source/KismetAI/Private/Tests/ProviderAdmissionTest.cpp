@@ -94,12 +94,31 @@ bool FProviderAdmission_PolicySettings::RunTest(const FString& Parameters)
 			TestEqual(TEXT("saved limit round trips"), SavedLimit, static_cast<double>(Limit));
 		}
 	}
+	for (const int32 Seconds : {60, 7200, 86400})
+	{
+		FAccess::Config(Module) = FKismetAIAgentConfig();
+		FFileHelper::SaveStringToFile(FString::Printf(TEXT("{\"local_idle_timeout_seconds\":%d}"), Seconds), *Path);
+		FAccess::LoadSettings(Module);
+		TestEqual(TEXT("local timeout setting reaches config"), FAccess::Config(Module).LocalIdleTimeoutSeconds, Seconds);
+		TestTrue(TEXT("valid local timeout is accepted"), FAccess::Config(Module).RunPolicyError.IsEmpty());
+		Module.SaveSettings();
+		FAccess::Config(Module) = FKismetAIAgentConfig();
+		FAccess::LoadSettings(Module);
+		TestEqual(TEXT("local timeout survives a save"), FAccess::Config(Module).LocalIdleTimeoutSeconds, Seconds);
+	}
 	for (const FString& Invalid : {
 		FString(TEXT(R"({"operating_context_limit":-1})")),
 		FString(TEXT(R"({"operating_context_limit":32768.5})")),
 		FString(TEXT(R"({"operating_context_limit":null})")),
 		FString(TEXT(R"({"operating_context_limit":"32768"})")),
 		FString(TEXT(R"({"operating_context_limit":2147483648})")),
+		FString(TEXT(R"({"local_idle_timeout_seconds":59})")),
+		FString(TEXT(R"({"local_idle_timeout_seconds":86401})")),
+		FString(TEXT(R"({"local_idle_timeout_seconds":0})")),
+		FString(TEXT(R"({"local_idle_timeout_seconds":-1})")),
+		FString(TEXT(R"({"local_idle_timeout_seconds":900.5})")),
+		FString(TEXT(R"({"local_idle_timeout_seconds":"900"})")),
+		FString(TEXT(R"({"local_idle_timeout_seconds":null})")),
 		FString(TEXT(R"({"provider":null})")),
 		FString(TEXT(R"({"provider":42})")),
 		FString(TEXT(R"({"provider":{}})"))})
@@ -121,6 +140,8 @@ bool FProviderAdmission_PolicySettings::RunTest(const FString& Parameters)
 	FAccess::LoadSettings(Module);
 	TestTrue(TEXT("absent provider restores legacy derivation"), FAccess::Config(Module).ProviderId.IsEmpty());
 	TestEqual(TEXT("absent context restriction resets to unset"), FAccess::Config(Module).OperatingContextLimit, 0);
+	TestEqual(TEXT("absent local timeout resets to the default"), FAccess::Config(Module).LocalIdleTimeoutSeconds,
+		FKismetAIAgentConfig::DefaultLocalIdleTimeoutSeconds);
 	TestTrue(TEXT("corrected settings clear policy refusal"), FAccess::Config(Module).RunPolicyError.IsEmpty());
 	return true;
 }

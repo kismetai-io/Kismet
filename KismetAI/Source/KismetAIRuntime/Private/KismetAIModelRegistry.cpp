@@ -146,6 +146,103 @@ void FKismetAIModelRegistry::DiscoverOllamaDetails(const FKismetAIAgentConfig& C
 			KismetAIModelsApi::ApplyOllamaShow(Response.Body, Models[Index]);
 		}
 	}
+	TMap<FString, int32> Loaded;
+	if (FetchLoadedContexts(Config, Profile, Loaded))
+	{
+		for (FKismetAILiveModel& Model : Models)
+		{
+			Model.LoadedContext = Loaded.FindRef(KismetAIModelsApi::OllamaModelKey(Model.Id));
+		}
+	}
+}
+
+bool FKismetAIModelRegistry::FetchLoadedContexts(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile,
+	TMap<FString, int32>& OutLoaded)
+{
+	FKismetAIHttpRequest Request;
+	Request.Url = KismetAIModelsApi::ExpandUrl(TEXT("{base}/api/ps"), KismetAIProviders::GetBaseUrl(Config, Profile));
+	Request.TimeoutSeconds = 3;
+	const FKismetAIHttpResponse Response = Fetcher->Send(Request);
+	return Response.Ok() && KismetAIModelsApi::ParseOllamaPs(Response.Body, OutLoaded);
+}
+
+int32 FKismetAIModelRegistry::RefreshLoadedContext(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile,
+	bool bForgetIfUnloaded)
+{
+	EKismetAIModelsFormat Format = EKismetAIModelsFormat::None;
+	TMap<FString, int32> AllLoaded;
+	if (Config.Model.IsEmpty() || !KismetAIModelsApi::ParseFormat(Profile.ModelsFormat, Format) || Format != EKismetAIModelsFormat::Ollama
+		|| !FetchLoadedContexts(Config, Profile, AllLoaded))
+	{
+		return 0;
+	}
+	const FString Key = KismetAIModelsApi::OllamaModelKey(Config.Model);
+	const int32 Loaded = AllLoaded.FindRef(Key);
+	if (Loaded <= 0 && !bForgetIfUnloaded)
+	{
+		return 0;
+	}
+	const FKismetAIModelEntry* Existing = Catalog.Find(Config.Model);
+	if (Existing && !Existing->bRuntime && !Existing->bPatternOnly)
+	{
+		return Loaded;  // a catalog model keeps its own facts, as in RegisterTypedModel
+	}
+	TArray<FKismetAIModelEntry> Rows;
+	{
+		FScopeLock Guard(&Lock);
+		FKismetAIProviderModelState* State = States.Find(Profile.Id);
+		if (!State)
+		{
+			if (Loaded <= 0) return 0;
+			State = &States.Add(Profile.Id);
+			State->ProviderId = Profile.Id;
+			State->bLocal = true;
+		}
+		FKismetAILiveModel Model;
+		Model.Id = Config.Model;
+		if (FKismetAILiveModel* Discovered = State->Discovered.FindByPredicate([&Key](const FKismetAILiveModel& Candidate)
+			{ return KismetAIModelsApi::OllamaModelKey(Candidate.Id) == Key; }))
+		{
+			Discovered->LoadedContext = Loaded;
+			Model = *Discovered;
+			Model.Id = Config.Model;  // "llama3" is its own row beside the listed "llama3:latest"
+		}
+		Model.LoadedContext = Loaded;
+		bool bChanged = false;
+		bool bListed = false;
+		for (FKismetAIModelEntry& Row : State->Rows)
+		{
+			if (KismetAIModelsApi::OllamaModelKey(Row.Id) != Key)
+			{
+				continue;
+			}
+			bListed |= Row.Id.Equals(Config.Model, ESearchCase::IgnoreCase);
+			FKismetAILiveModel RowModel = Model;
+			RowModel.Id = Row.Id;
+			const FKismetAIModelEntry Fresh = KismetAIModelsApi::MakeLocalEntries(Profile.Id, { RowModel }, Config.ModelContextWindows)[0];
+			if (Row.ContextWindow != Fresh.ContextWindow || Row.ContextSource != Fresh.ContextSource)
+			{
+				Row.ContextWindow = Fresh.ContextWindow;
+				Row.ContextSource = Fresh.ContextSource;
+				bChanged = true;
+			}
+		}
+		if (!bListed && Loaded > 0)
+		{
+			FKismetAIModelEntry Typed = KismetAIModelsApi::MakeLocalEntries(Profile.Id, { Model }, Config.ModelContextWindows)[0];
+			Typed.bInPicker = false;
+			State->Rows.Add(MoveTemp(Typed));
+			bChanged = true;
+		}
+		// The catalog keeps every version it was given, so publish changes only.
+		if (!bChanged)
+		{
+			return Loaded;
+		}
+		Rows = State->Rows;
+	}
+	Catalog.SetRuntimeEntries(Profile.Id, Rows);
+	return Loaded;
 }
 
 void FKismetAIModelRegistry::RefreshProvider(const FKismetAIAgentConfig& Config, const FKismetAIProviderProfile& Profile, bool bUseCache)

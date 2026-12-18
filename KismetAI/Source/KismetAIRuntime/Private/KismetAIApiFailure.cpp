@@ -252,6 +252,23 @@ namespace KismetAIApiFailure
 		return TEXT("Could not connect to the selected model provider. Check its address and your connection.");
 	}
 
+	FString LocalTimeoutMessage(int32 ResponseCode, int32 IdleSeconds, int32 CeilingSeconds)
+	{
+		auto Duration = [](int32 Seconds)
+		{
+			return Seconds % 60 == 0
+				? FString::Printf(TEXT("%d %s"), Seconds / 60, Seconds == 60 ? TEXT("minute") : TEXT("minutes"))
+				: FString::Printf(TEXT("%d seconds"), Seconds);
+		};
+		if (ResponseCode == 200)
+		{
+			return FString::Printf(TEXT("The local model was too slow to finish its answer. Kismet stops after %s without output, or %s for one answer. No partial tool calls were executed."),
+				*Duration(IdleSeconds), *Duration(CeilingSeconds));
+		}
+		return FString::Printf(TEXT("The local model did not start answering within %s. It was probably still reading the prompt, which is slow when the model does not fit in GPU memory."),
+			*Duration(IdleSeconds));
+	}
+
 	int32 MaxRetriesFor(const FModelCallOutcome& Outcome, int32 ConfiguredMax)
 	{
 		const int32 Capped = FMath::Min(1, ConfiguredMax);

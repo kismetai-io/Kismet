@@ -80,6 +80,8 @@ struct KISMETAIRUNTIME_API FKismetAIContextBudget
 	int32 EffectiveLimit = 0;
 
 	static constexpr int32 OutputReserveCap = 20000;
+	// At most this fraction (1/8) of a loaded local window is held back.
+	static constexpr int32 LoadedWindowReserveDivisor = 8;
 	// Assumed window for an id the catalog does not know. Conservative: the
 	// smallest window among the long-context hosted models this plugin targets,
 	// well under the 200k catalog default, which describes an unknown Claude id.

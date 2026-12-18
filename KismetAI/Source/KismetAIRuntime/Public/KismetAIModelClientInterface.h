@@ -48,6 +48,9 @@ struct FModelCallbacks
 	FOnTextDelta OnTextDelta;
 	FOnThinkingComplete OnThinkingComplete;
 	FOnThinkingDelta OnThinkingDelta;
+	// Once per attempt, at the model's first output of any kind (thinking, text
+	// or a tool call). Stream headers and keep-alive events do not count.
+	TFunction<void()> OnFirstOutput;
 
 	// CallWithRetry only. Fires before each transport attempt (0-based).
 	TFunction<void(int32 AttemptIndex)> OnAttemptStart;
@@ -83,6 +86,12 @@ public:
 	virtual void Cancel() = 0;
 
 	virtual FString GetProviderName() const = 0;
+
+	// Blocking, on the caller's worker thread. Asks a local server which context
+	// window it loaded Config.Model with, so later requests are budgeted for it.
+	// Returns that window, 0 when unknown. bRunStart also forgets an earlier
+	// figure when the model is no longer in memory.
+	virtual int32 RefreshLoadedContext(const FKismetAIAgentConfig& Config, bool bRunStart) { return 0; }
 
 	// The provider profile id ("anthropic", "openrouter", ...) and wire API
 	// ("anthropic_messages", ...) of the last call. Empty when the client does

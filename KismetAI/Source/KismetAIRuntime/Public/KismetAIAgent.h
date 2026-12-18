@@ -67,6 +67,11 @@ struct FModelCallOutcome
 	// vocabulary. Empty on success and on paths that never classified.
 	FString FailureStage;
 	FString FailureReason;
+	// A local or custom server accepted the request and then ran into a time
+	// limit: the model was slow, the connection was fine.
+	bool bLocalModelTimeout = false;
+	// Wall time of the whole call, retries and backoff included; set by the agent.
+	int32 DurationMs = 0;
 	double RetryAfterSeconds = -1.0;    // From retry-after header, -1 if absent
 	int32 InputTokens = 0;             // From error body, for MaxTokensOverflow
 	int32 ContextLimit = 0;            // From error body, for MaxTokensOverflow
@@ -260,6 +265,13 @@ struct FKismetAIAgentConfig
 	FKismetAIRunLimits RunLimits;
 	FString RunBudgetError; // Invalid persisted configuration fails admission closed.
 	FString RunPolicyError;
+	// Seconds a local or custom server may stay silent (reading the prompt, or
+	// between two pieces of output) before the call is abandoned. settings.json:
+	// local_idle_timeout_seconds. Cloud providers keep their own fixed limit.
+	static constexpr int32 DefaultLocalIdleTimeoutSeconds = 3600;
+	static constexpr int32 MinLocalIdleTimeoutSeconds = 60;
+	static constexpr int32 MaxLocalIdleTimeoutSeconds = 86400;
+	int32 LocalIdleTimeoutSeconds = DefaultLocalIdleTimeoutSeconds;
 	int32 OperatingContextLimit = 0; // Optional operator restriction; zero leaves catalog/assumed budgeting unchanged.
 	int32 MaxSteps = 128;
 	int32 MaxTokens = 4096;
@@ -830,6 +842,14 @@ private:
 	// budget decision reads it directly; UsageCalibration pairs it with
 	// the local estimate of that same request.
 	int32 LastReportedInputTokens = 0;
+	// Ask a local server which window it loaded the model with, and warn once
+	// per run when the system prompt and tools alone do not fit in it.
+	void RefreshLoadedContext(bool bRunStart);
+	// What to do about a loaded window that is too small; empty when the window
+	// in use did not come from the running server.
+	FString LoadedContextAdvice() const;
+	int32 LoadedContextTokens = 0;
+	bool bLoadedContextWarned = false;
 	void RecordModelUsage(const FModelCallOutcome& Outcome, bool bUpdateContext);
 	TSharedPtr<FKismetAIRunBudget> ActiveRunBudget;
 	FString DiagnosticRunId;

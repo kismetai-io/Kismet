@@ -807,6 +807,16 @@ FUserFacingError FKismetAIAgent::BuildUserFacingError(const FModelCallOutcome& O
 		return UFE;
 	}
 
+	// A local model that ran out of time: waiting or checking the network would
+	// not help, a faster setup or a longer limit does.
+	if (Outcome.bLocalModelTimeout)
+	{
+		UFE.Message = Outcome.ErrorMessage;
+		UFE.Suggestions.Add(TEXT("Use a smaller or faster model that fits in GPU memory"));
+		UFE.Suggestions.Add(TEXT("Raise local_idle_timeout_seconds in ~/.kismet/settings.json, then restart the editor"));
+		return UFE;
+	}
+
 	// 3. Other transient errors (429, 408, 409, generic 5xx). The raw message from the
 	// API is usually informative ("rate limit exceeded" etc.), so we keep it.
 	if (Outcome.Result == EModelCallResult::RetryableError)
@@ -1291,7 +1301,7 @@ TArray<FKismetAIAgent::FModelAliasInfo> FKismetAIAgent::GetAvailableModels()
 		Info.bSupportsFastMode = Entry->Caps.FastModeWire != EKismetAIFastModeWire::None;
 		Info.ContextSource = Entry->ContextSource;
 		// Local rows carry where their window came from; catalog and live rows do not.
-		Info.bDiscovered = Entry->ContextSource == TEXT("reported") || Entry->ContextSource == TEXT("user")
+		Info.bDiscovered = Entry->ContextSource == TEXT("reported") || Entry->ContextSource == TEXT("loaded") || Entry->ContextSource == TEXT("user")
 			|| Entry->ContextSource == TEXT("assumed");
 		Info.bToolCalls = Entry->Caps.bToolCalls;
 		Info.bImageInput = Entry->Caps.bImageInput;
@@ -1500,12 +1510,115 @@ FModelCallOutcome FKismetAIAgent::CallBudgetedModel(const FModelCallRequest& Req
 			if (Observe) Observe(Attempt);
 		};
 	}
+
+	// Tell the panel what a silent call is doing. A local server sends nothing
+	// while it reads the prompt, which can take many minutes; attempt events and
+	// text alone leave that indistinguishable from a hang. Retained callbacks
+	// hold only this state and go quiet when the call returns.
+	struct FRequestStatus
+	{
+		FOnAgentStep Callback;
+		FString Model;
+		bool bLocal = false;
+		TAtomic<bool> bActive{true};
+		void Emit(const TCHAR* Status, int32 Attempt, const FString& Message = FString()) const
+		{
+			if (!bActive || !Callback.IsBound()) return;
+			TSharedPtr<FJsonObject> Event = MakeShared<FJsonObject>();
+			Event->SetStringField(TEXT("type"), TEXT("model_request_status"));
+			Event->SetStringField(TEXT("status"), Status);
+			Event->SetBoolField(TEXT("local"), bLocal);
+			Event->SetStringField(TEXT("model"), Model);
+			Event->SetNumberField(TEXT("attempt"), Attempt);
+			if (!Message.IsEmpty()) Event->SetStringField(TEXT("message"), Message);
+			Callback.Execute(TEXT("model_request_status"), JsonObjectToString(Event));
+		}
+	};
+	const TSharedRef<FRequestStatus, ESPMode::ThreadSafe> Status = MakeShared<FRequestStatus, ESPMode::ThreadSafe>();
+	Status->Callback = ActiveStepCallback;
+	Status->Model = Request.Config.Model;
+	Status->bLocal = KismetAIProviders::IsSelfHosted(KismetAIProviders::ResolveProfile(Request.Config));
+	if (Status->bLocal)
+	{
+		Owned.OnAttemptStart = [Status, Observe = Owned.OnAttemptStart](int32 Attempt)
+		{
+			if (Observe) Observe(Attempt);
+			if (Attempt > 0) Status->Emit(TEXT("waiting"), Attempt);
+		};
+		Owned.OnFirstOutput = [Status, Observe = Owned.OnFirstOutput]()
+		{
+			if (Observe) Observe();
+			Status->Emit(TEXT("output"), 0);
+		};
+	}
+	Owned.OnAttemptRetrying = [Status, Observe = Owned.OnAttemptRetrying](int32 Attempt, const FModelCallOutcome& Failed)
+	{
+		if (Observe) Observe(Attempt, Failed);
+		if (KismetAIApiFailure::ReasonForOutcome(Failed) == TEXT("network_timeout"))
+		{
+			Status->Emit(TEXT("retrying"), Attempt, Failed.ErrorMessage);
+		}
+	};
+	if (Status->bLocal) Status->Emit(TEXT("waiting"), 0);
+
+	const double StartedAt = FPlatformTime::Seconds();
 	Outcome = ModelClient.CallWithRetry(Request, Owned);
+	Outcome.DurationMs = static_cast<int32>(FMath::Clamp((FPlatformTime::Seconds() - StartedAt) * 1000.0, 1.0, static_cast<double>(MAX_int32)));
+	Status->bActive = false;
+	// The model is in memory now, so the server can say how much of a prompt it takes.
+	if (Status->bLocal && Outcome.Result == EModelCallResult::Success) RefreshLoadedContext(/*bRunStart=*/false);
+
 	if (Budget.IsValid() && Budget->GetModelRequests() == Before && Outcome.ErrorType != TEXT("run_budget_exhausted")
 		&& (Outcome.RequestCount > 0 || Outcome.AttemptCount > 0 || Outcome.Result == EModelCallResult::Success))
 		Budget->ObserveLegacyModel(Outcome);
 	RecordModelUsage(Outcome, bUpdateContext);
 	return Outcome;
+}
+
+void FKismetAIAgent::RefreshLoadedContext(bool bRunStart)
+{
+	if (bRunStart)
+	{
+		LoadedContextTokens = 0;
+		bLoadedContextWarned = false;
+	}
+	if (RunToken.IsCancelled() || !KismetAIProviders::IsSelfHosted(KismetAIProviders::ResolveProfile(Config))) return;
+	if (const int32 Loaded = ModelClient.RefreshLoadedContext(Config, bRunStart); Loaded > 0)
+	{
+		LoadedContextTokens = Loaded;
+	}
+	if (LoadedContextTokens <= 0 || bLoadedContextWarned) return;
+
+	// Judged against the window the server really uses, also when the user set
+	// another figure: the server cuts the prompt whatever Kismet believes.
+	const FKismetAIRequestEstimate Fixed = FKismetAIRequestEstimate::Estimate(CachedSystemPrompt,
+		ActiveToolsArray.Num() > 0 ? ActiveToolsArray : CachedCoreToolsArray, {}, FKismetAIUsageCalibration(), GetContextBudget());
+	if (Fixed.Tokens <= LoadedContextTokens - LoadedContextTokens / FKismetAIContextBudget::LoadedWindowReserveDivisor) return;
+	bLoadedContextWarned = true;
+	const FString Message = FString::Printf(
+		TEXT("Ollama loaded %s with a context window of %d tokens. Kismet's instructions and tools alone need about %d, so the model does not see all of them and cannot work reliably. %s"),
+		*Config.Model, LoadedContextTokens, Fixed.Tokens, *LoadedContextAdvice());
+	KISMETAI_LOG(LogKismetAIAgent, Warning, TEXT("%s"), *Message);
+	if (ActiveStepCallback.IsBound())
+	{
+		TSharedPtr<FJsonObject> Event = MakeShared<FJsonObject>();
+		Event->SetStringField(TEXT("type"), TEXT("context_window_warning"));
+		Event->SetStringField(TEXT("model"), Config.Model);
+		Event->SetNumberField(TEXT("loaded_context"), LoadedContextTokens);
+		Event->SetNumberField(TEXT("needed_tokens"), Fixed.Tokens);
+		Event->SetStringField(TEXT("message"), Message);
+		ActiveStepCallback.Execute(TEXT("context_window_warning"), JsonObjectToString(Event));
+	}
+}
+
+FString FKismetAIAgent::LoadedContextAdvice() const
+{
+	if (LoadedContextTokens <= 0) return FString();
+	// Room for the instructions, the tools and a working conversation.
+	const int32 Suggested = FMath::Max(65536, LoadedContextTokens * 2);
+	return FString::Printf(
+		TEXT("Raise the context length in Ollama's settings, or set OLLAMA_CONTEXT_LENGTH=%d and restart Ollama. A larger window needs more memory."),
+		Suggested);
 }
 
 void FKismetAIAgent::RecordModelUsage(const FModelCallOutcome& Outcome, bool bUpdateContext)
@@ -4214,13 +4327,16 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		{
 			FailureDetail = TEXT("compaction did not bring it under the window");
 		}
+		const bool bLoadedWindow = LoadedContextTokens > 0 && Current.Budget.ContextWindow == LoadedContextTokens;
+		const FString Remedy = bLoadedWindow ? LoadedContextAdvice()
+			: FString(TEXT("Start a new session, or switch to a model with a larger context window."));
 		return FString::Printf(
 			TEXT("The next request would not fit in the context window of %s: about %d tokens (%s; system prompt ~%d, "
 				 "tool schemas ~%d, conversation ~%d) against a usable window of about %d (%s) — and it could not be "
 				 "compacted safely (%s). It was not sent and no further tool was run. Nothing was removed: the full "
-				 "session history is kept. Start a new session, or switch to a model with a larger context window."),
+				 "session history is kept. %s"),
 			*Config.Model, Current.Tokens, Current.BasisName(), Current.SystemTokens, Current.ToolSchemaTokens,
-			Current.MessageTokens, Limit, FKismetAIContextBudget::LimitSourceName(Current.Budget.LimitSource), *FailureDetail);
+			Current.MessageTokens, Limit, FKismetAIContextBudget::LimitSourceName(Current.Budget.LimitSource), *FailureDetail, *Remedy);
 	};
 
 	auto AwaitModel = [this](const FModelCallRequest& Request, const FModelCallbacks& Callbacks, int32 SentLocalTokens)
@@ -4237,6 +4353,10 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		}
 		return Outcome;
 	};
+
+	// A local model that is already in memory tells its real window here, before
+	// anything is budgeted or sent.
+	RefreshLoadedContext(/*bRunStart=*/true);
 
 	// Rebudget a restored context for the model selected NOW, before the
 	// first request. The replayed context fitted the window it was compacted for;
@@ -4293,8 +4413,10 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 				const FString Message = FString::Printf(
 					TEXT("This session's history does not fit the context window of %s and could not be compacted "
 						 "safely (%s). Nothing was sent to the model and no tool was run. Nothing was removed: the full "
-						 "session history is kept. Switch to a model with a larger context window, or start a new session."),
-					*Config.Model, *FailureDetail);
+						 "session history is kept. %s"),
+					*Config.Model, *FailureDetail,
+					LoadedContextTokens > 0 && GetContextBudget().ContextWindow == LoadedContextTokens ? *LoadedContextAdvice()
+						: TEXT("Switch to a model with a larger context window, or start a new session."));
 				TSharedPtr<FJsonObject> ErrorObj = MakeShared<FJsonObject>();
 				ErrorObj->SetStringField(TEXT("type"), TEXT("error"));
 				ErrorObj->SetStringField(TEXT("uuid"), FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower));
@@ -4544,6 +4666,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			M.Model = Config.Model;
 			M.InputTokens = TokenStats.LastTurnInputTokens;
 			M.OutputTokens = TokenStats.LastTurnOutputTokens;
+			M.DurationMs = Outcome.DurationMs;
 			TSharedPtr<FJsonObject> Wrap = MakeShared<FJsonObject>();
 			Wrap->SetArrayField(TEXT("blocks"), KismetAIAgentCodec::ToParts(AssistantMessage.Parts));
 			M.Content = MakeShared<FJsonValueObject>(Wrap);

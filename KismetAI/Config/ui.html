@@ -6833,6 +6833,7 @@ function replayModelAttempt(entry) {
 	if (entry.text) {
 		markAttemptEl(appendAssistantBubble(entry.text), entry);
 	}
+	if (entry.will_retry && entry.error_code === 'network_timeout') addTimeoutRetryNotice(entry.message);
 }
 
 function startStreaming(data) {
@@ -6926,12 +6927,15 @@ window.onAgentEvent = function(type, data) {
 	// Drop the waiting indicator when visible content starts streaming, a tool
 	// card takes over (it shows its own spinner), or the run terminates.
 	if (type === 'text_delta' || type === 'thinking_delta' || type === 'tool_call' || type === 'error' || type === 'plan_ready' || type === 'done' || type === 'question' || type === 'todos') removeWaiting();
+	if (type === 'text_delta' || type === 'thinking_delta' || type === 'tool_call' || type === 'error' || type === 'done') localModelReading = false;
 	// Don't finalize the active thinking block on its own delta/complete events.
 	if (type !== 'thinking' && type !== 'thinking_delta' && type !== 'token_stats') finalizeThinking();
 	if (type !== 'text_delta' && type !== 'thinking_delta' && type !== 'token_stats') reanchorWaiting();
 	switch (type) {
 		case 'attempt_start': break;
 		case 'attempt_end': onAttemptEnd(data); break;
+		case 'model_request_status': onModelRequestStatus(data); break;
+		case 'context_window_warning': addOutcomeNotice('Ollama context window is too small', [String((data && data.message) || '')]); break;
 		case 'text_start': startStreaming(data); break;
 		case 'text_delta': appendStreaming(data.text || ''); break;
 		case 'text_end': finalizeStreaming(); break;
@@ -6982,10 +6986,38 @@ function formatAgentRunElapsed() {
 	var elapsedSeconds = agentRunStartedAtMs
 		? Math.max(1, Math.floor((Date.now() - agentRunStartedAtMs) / 1000))
 		: 1;
-	return elapsedSeconds + 's';
+	if (elapsedSeconds < 60) return elapsedSeconds + 's';
+	return Math.floor(elapsedSeconds / 60) + 'm ' + (elapsedSeconds % 60) + 's';
+}
+
+// True while a request to a local or custom server has produced no output yet.
+// The server sends nothing while it reads the prompt, which can take minutes.
+var localModelReading = false;
+
+function onModelRequestStatus(data) {
+	if (!data) return;
+	if (data.status === 'retrying') {
+		localModelReading = false;
+		addTimeoutRetryNotice(data.message);
+		showWaiting();
+		return;
+	}
+	localModelReading = data.status === 'waiting' && !!data.local;
+	if (localModelReading && !waitingEl) showWaiting();
+	else updateWaitingText();
+}
+
+function addTimeoutRetryNotice(message) {
+	var lines = [];
+	if (message) lines.push(String(message));
+	lines.push('Kismet is sending the request again.');
+	addOutcomeNotice('Model request timed out', lines);
 }
 
 function formatWaitingText() {
+	if (localModelReading) {
+		return 'Local model is reading the prompt. This can take several minutes (' + formatAgentRunElapsed() + ' \u2022 esc to interrupt)';
+	}
 	return 'Working (' + formatAgentRunElapsed() + ' \u2022 esc to interrupt)';
 }
 
@@ -7299,6 +7331,7 @@ window.onAgentStarted = function() {
 window.onAgentStopped = function(willContinue) {
 	// willContinue = true means a queued/steered message is about to run next;
 	// keep the running UI in place — onAgentStarted will fire shortly.
+	localModelReading = false;
 	if (willContinue) return;
 	isAgentRunning = false;
 	removeWaiting();
@@ -9551,7 +9584,8 @@ function renderModelOption(m, i, showProvider) {
 			(m.tool_calls === false ? '<span class="model-option-badge warn" title="This model reports no tool support; KismetAI needs tool calls">no tools</span>' : '') +
 			(m.discovered ? '<span class="model-option-provider" title="' + escapeHtml(m.context_source === 'assumed'
 				? 'The server reports no context window; 32k is assumed. Set the real one with /context <tokens>.'
-				: (m.context_source === 'user' ? 'Context window you set with /context' : 'Context window reported by the server')) + '">'
+				: (m.context_source === 'user' ? 'Context window you set with /context'
+					: (m.context_source === 'loaded' ? 'Context window the server loaded this model with' : 'Context window reported by the server'))) + '">'
 				+ escapeHtml(formatContextTokens(m.context_window) + (m.context_source === 'assumed' ? ' (assumed)' : '')) + '</span>' : '') +
 			'<span class="model-option-check">' + (isActive ? kIcon('tick') : '') + '</span>' +
 		'</span>' +
