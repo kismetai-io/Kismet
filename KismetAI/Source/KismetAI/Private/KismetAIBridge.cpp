@@ -354,6 +354,26 @@ void UKismetAIBridge::AcceptTelemetryConsent()
 	});
 }
 
+void UKismetAIBridge::SetShareSessionsChoice(const FString& Action)
+{
+	TWeakPtr<SKismetAIPanel> WeakPanel = OwnerPanel;
+	// Only the three known actions reach the page as a string literal.
+	const FString SafeAction = (Action == TEXT("opt_in") || Action == TEXT("opt_out") || Action == TEXT("not_now"))
+		? Action : FString();
+	KismetAIAuth::SetShareSessionsChoice(Action, [WeakPanel, SafeAction](bool bOk)
+	{
+		TSharedPtr<SKismetAIPanel> Panel = WeakPanel.Pin();
+		if (!Panel.IsValid()) return;
+		if (bOk)
+		{
+			Panel->PushInitialState();
+		}
+		Panel->ExecuteJavascriptSafe(FString::Printf(
+			TEXT("window.onShareSessionsResult && window.onShareSessionsResult(%s, '%s')"),
+			bOk ? TEXT("true") : TEXT("false"), *SafeAction));
+	});
+}
+
 // ─── Bottom nudge card ───────────────────────────────────────────────────────
 // Local values live in <ConfigDir>/nudges.json (per user, shared by every
 // project), so "Don't show again" survives editor restarts and project switches.

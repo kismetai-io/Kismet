@@ -309,7 +309,9 @@ void SKismetAIPanel::Construct(const FArguments& InArgs)
 							// unknown, so the gate needs a refresh to appear.
 							const bool bNeedsConsentGate =
 								KismetAITelemetry::IsConsentKnown() && !KismetAITelemetry::HasConsented();
-							if (RefreshedSession.Email != PreValidateEmail || bNeedsConsentGate)
+							// The same holds for the share-sessions question.
+							if (RefreshedSession.Email != PreValidateEmail || bNeedsConsentGate
+								|| KismetAIAuth::ShouldAskShareSessions())
 							{
 								PinnedSelf->PushInitialState();
 							}
@@ -451,8 +453,11 @@ void SKismetAIPanel::PushInitialState()
 	// hidden — we never block on an unconfirmed value.
 	const bool bConsentKnown = KismetAITelemetry::IsConsentKnown();
 	const bool bConsented    = KismetAITelemetry::HasConsented();
+	// One-time "Share sessions" question: only when the server has confirmed
+	// it was never answered and the project allows sharing.
+	const bool bAskShareSessions = KismetAIAuth::ShouldAskShareSessions();
 	ExecuteJavascriptSafe(FString::Printf(
-		TEXT("window.onInitialState && window.onInitialState('%s', %s, %s, '%s', '%s', '%s', %d, '%s', %s, '%s', %s, %s)"),
+		TEXT("window.onInitialState && window.onInitialState('%s', %s, %s, '%s', '%s', '%s', %d, '%s', %s, '%s', %s, %s, %s)"),
 		*ActiveBlueprintPath.Replace(TEXT("'"), TEXT("\\'")),
 		FKismetAIModule::Get().IsHttpServerRunning() ? TEXT("true") : TEXT("false"),
 		bHasApiKey ? TEXT("true") : TEXT("false"),
@@ -464,7 +469,8 @@ void SKismetAIPanel::PushInitialState()
 		bHasSession ? TEXT("true") : TEXT("false"),
 		*SessionEmail.Replace(TEXT("'"), TEXT("\\'")),
 		bConsentKnown ? TEXT("true") : TEXT("false"),
-		bConsented ? TEXT("true") : TEXT("false")));
+		bConsented ? TEXT("true") : TEXT("false"),
+		bAskShareSessions ? TEXT("true") : TEXT("false")));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

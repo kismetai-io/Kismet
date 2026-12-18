@@ -5,6 +5,8 @@
 
 #include "CoreMinimal.h"
 
+class FJsonObject;
+
 // Bearer-token authentication for the Kismet backend (separate from the BYOK
 // Anthropic key handled by KismetAIKeyStore).
 //
@@ -106,6 +108,49 @@ namespace KismetAIAuth
 	// them. An unknown action fails without an HTTP call. Fires on the game
 	// thread.
 	KISMETAIRUNTIME_API void SetMarketingPreference(const FString& Action, FConsentCallback OnComplete);
+
+	// ── Share sessions (opt-in upload of session journals) ──────────────────
+	//
+	// Mirrored from the "share_sessions" object of GET /auth/plugin/me. Unknown
+	// until the first successful /me; an older server that does not send the
+	// object leaves it unknown, and the UI must not ask on an unknown state.
+	// Opted in means the account agreed to share; prompt answered means the
+	// one-time question was answered either way and must not be asked again.
+	KISMETAIRUNTIME_API bool IsShareSessionsStateKnown();
+	KISMETAIRUNTIME_API bool IsShareSessionsOptedIn();
+	KISMETAIRUNTIME_API bool IsShareSessionsPromptAnswered();
+
+	// Reads the "share_sessions" object of a /auth/plugin/me response into the
+	// mirror. Returns false, leaving the mirror as it was, when the response
+	// has no such object. ValidateSession calls it; it is public for tests.
+	KISMETAIRUNTIME_API bool ApplyShareSessionsState(const TSharedPtr<FJsonObject>& MeResponse);
+
+	// Identifies the wording of the consent text in Config/ui.html
+	// (#login-state-share, data-consent-version). It is sent with an opt-in as
+	// evidence of what the user agreed to. Change both together.
+	KISMETAIRUNTIME_API const TCHAR* GetShareSessionsConsentVersion();
+
+	// Whether sharing may happen from this editor at all, whatever the
+	// account chose. False when KISMET_SHARE_SESSIONS_DISABLE is 1/true, or
+	// when the resolver the editor module installs says the project turned it
+	// off (UKismetAISettings::bAllowSessionSharing, in DefaultKismetAI.ini so
+	// a studio can commit it). With no resolver installed it is allowed.
+	// When false the question is never asked and nothing is uploaded.
+	KISMETAIRUNTIME_API void SetShareSessionsAllowedResolver(TFunction<bool()> Resolver);
+	KISMETAIRUNTIME_API bool IsShareSessionsAllowedHere();
+
+	// True when the one-time question should be shown: signed in, the server
+	// has confirmed the state, it was never answered, and sharing is allowed
+	// here.
+	KISMETAIRUNTIME_API bool ShouldAskShareSessions();
+
+	// POST /auth/plugin/share-sessions with {"action": Action,
+	// "consent_version": ...}, where Action is "opt_in", "opt_out" or
+	// "not_now". Requires a local session bearer. OnComplete(true) on a 2xx,
+	// after updating the local mirror; otherwise OnComplete(false) and the
+	// mirror is unchanged. An unknown action, or an opt-in where sharing is
+	// not allowed here, fails without an HTTP call. Fires on the game thread.
+	KISMETAIRUNTIME_API void SetShareSessionsChoice(const FString& Action, FConsentCallback OnComplete);
 
 	// Result of POST /auth/plugin/start.
 	struct FStartResult

@@ -41,6 +41,24 @@ namespace
 		GMarketingDismissed = bDismissed;
 		GMarketingKnown = true;
 	}
+
+	// Share-sessions mirror (see KismetAIAuth::IsShareSessionsStateKnown).
+	// Same threading as the email opt-in mirror.
+	std::atomic<bool> GShareKnown{false};
+	std::atomic<bool> GShareOptedIn{false};
+	std::atomic<bool> GSharePromptAnswered{false};
+
+	void UpdateShareSessionsState(bool bOptedIn, bool bPromptAnswered)
+	{
+		GShareOptedIn = bOptedIn;
+		GSharePromptAnswered = bPromptAnswered;
+		GShareKnown = true;
+	}
+
+	// Changed with the consent wording in Config/ui.html; see the header.
+	const TCHAR* const ShareSessionsConsentVersion = TEXT("2026-12-18");
+
+	TFunction<bool()> GShareSessionsAllowedResolver;
 }
 
 namespace
@@ -290,6 +308,9 @@ bool KismetAIAuth::ClearSession()
 	GMarketingKnown = false;
 	GMarketingOptedIn = false;
 	GMarketingDismissed = false;
+	GShareKnown = false;
+	GShareOptedIn = false;
+	GSharePromptAnswered = false;
 
 	const FString Path = CredentialsPath();
 	if (!IFileManager::Get().FileExists(*Path))
@@ -426,6 +447,10 @@ void KismetAIAuth::ValidateSession(FValidateCallback OnComplete)
 				UpdateMarketingState(bOptedIn, bDismissed);
 			}
 
+			// Share-sessions state. As above, only a server that sends the
+			// object makes it known; otherwise the question is never asked.
+			ApplyShareSessionsState(Root);
+
 			RunOnGameThread([OnComplete, Refreshed]() { OnComplete(EValidateResult::Valid, Refreshed); });
 		});
 
@@ -552,6 +577,130 @@ void KismetAIAuth::SetMarketingPreference(const FString& Action, FConsentCallbac
 			{
 				UE_LOG(LogKismetAIAuth, Warning,
 					TEXT("SetMarketingPreference: %s failed (net_ok=%d http=%d)"), *Action, bNetOk ? 1 : 0, HttpCode);
+			}
+			RunOnGameThread([OnComplete, bSuccess]() { OnComplete(bSuccess); });
+		});
+
+	Req->ProcessRequest();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Share sessions — POST /auth/plugin/share-sessions
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool KismetAIAuth::ApplyShareSessionsState(const TSharedPtr<FJsonObject>& MeResponse)
+{
+	const TSharedPtr<FJsonObject>* ShareObj = nullptr;
+	if (!MeResponse.IsValid()
+		|| !MeResponse->TryGetObjectField(TEXT("share_sessions"), ShareObj) || !ShareObj || !ShareObj->IsValid())
+	{
+		return false;
+	}
+	bool bOptedIn = false;
+	bool bPromptAnswered = false;
+	(*ShareObj)->TryGetBoolField(TEXT("opted_in"), bOptedIn);
+	(*ShareObj)->TryGetBoolField(TEXT("prompt_answered"), bPromptAnswered);
+	UpdateShareSessionsState(bOptedIn, bPromptAnswered);
+	return true;
+}
+
+bool KismetAIAuth::IsShareSessionsStateKnown()
+{
+	return GShareKnown;
+}
+
+bool KismetAIAuth::IsShareSessionsOptedIn()
+{
+	return GShareOptedIn;
+}
+
+bool KismetAIAuth::IsShareSessionsPromptAnswered()
+{
+	return GSharePromptAnswered;
+}
+
+const TCHAR* KismetAIAuth::GetShareSessionsConsentVersion()
+{
+	return ShareSessionsConsentVersion;
+}
+
+void KismetAIAuth::SetShareSessionsAllowedResolver(TFunction<bool()> Resolver)
+{
+	GShareSessionsAllowedResolver = MoveTemp(Resolver);
+}
+
+bool KismetAIAuth::IsShareSessionsAllowedHere()
+{
+	const FString Disable = FPlatformMisc::GetEnvironmentVariable(TEXT("KISMET_SHARE_SESSIONS_DISABLE"));
+	if (Disable == TEXT("1") || Disable.Equals(TEXT("true"), ESearchCase::IgnoreCase))
+	{
+		return false;
+	}
+	return !GShareSessionsAllowedResolver || GShareSessionsAllowedResolver();
+}
+
+bool KismetAIAuth::ShouldAskShareSessions()
+{
+	return HasSession()
+		&& GShareKnown
+		&& !GShareOptedIn
+		&& !GSharePromptAnswered
+		&& IsShareSessionsAllowedHere();
+}
+
+void KismetAIAuth::SetShareSessionsChoice(const FString& Action, FConsentCallback OnComplete)
+{
+	const bool bOptIn = Action == TEXT("opt_in");
+	if (!bOptIn && Action != TEXT("opt_out") && Action != TEXT("not_now"))
+	{
+		OnComplete(false);
+		return;
+	}
+	// A project that turned sharing off cannot be opted in from its editor.
+	if (bOptIn && !IsShareSessionsAllowedHere())
+	{
+		OnComplete(false);
+		return;
+	}
+
+	FKismetAIAuthSession Session;
+	if (!LoadSession(Session) || Session.Token.IsEmpty())
+	{
+		OnComplete(false);
+		return;
+	}
+
+	const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+	Body->SetStringField(TEXT("action"), Action);
+	Body->SetStringField(TEXT("consent_version"), ShareSessionsConsentVersion);
+	FString BodyText;
+	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&BodyText);
+	FJsonSerializer::Serialize(Body, Writer);
+
+	const TSharedRef<IHttpRequest> Req = FHttpModule::Get().CreateRequest();
+	Req->SetVerb(TEXT("POST"));
+	Req->SetURL(JoinUrl(GetBackendUrl(), TEXT("/auth/plugin/share-sessions")));
+	Req->SetHeader(TEXT("Authorization"), FString::Printf(TEXT("Bearer %s"), *Session.Token));
+	Req->SetHeader(TEXT("Accept"), TEXT("application/json"));
+	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+	Req->SetContentAsString(BodyText);
+	ApplyVercelBypass(Req);
+
+	Req->OnProcessRequestComplete().BindLambda(
+		[OnComplete = MoveTemp(OnComplete), Action, bOptIn](FHttpRequestPtr, FHttpResponsePtr Resp, bool bNetOk)
+		{
+			const int32 HttpCode = (bNetOk && Resp.IsValid()) ? Resp->GetResponseCode() : 0;
+			const bool bSuccess = (HttpCode >= 200 && HttpCode < 300);
+			if (bSuccess)
+			{
+				// Every answer settles the question; only opt_in is consent.
+				// Consent is never assumed from a request that did not succeed.
+				UpdateShareSessionsState(bOptIn, true);
+			}
+			else
+			{
+				UE_LOG(LogKismetAIAuth, Warning,
+					TEXT("SetShareSessionsChoice: %s failed (net_ok=%d http=%d)"), *Action, bNetOk ? 1 : 0, HttpCode);
 			}
 			RunOnGameThread([OnComplete, bSuccess]() { OnComplete(bSuccess); });
 		});

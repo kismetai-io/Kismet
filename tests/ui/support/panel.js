@@ -109,9 +109,10 @@ export class Panel {
 		blueprintPath = '', serverRunning = true, hasApiKey = true, model = 'Claude Sonnet',
 		thinkingMode = 'adaptive', thinkingDisplay = 'Adaptive', thinkingBudget = 8000, effort = 'medium',
 		hasSession = true, email = 'dev@example.test', consentKnown = true, consented = true,
+		askShareSessions = false,
 	} = {}) {
 		return this.editor('onInitialState', blueprintPath, serverRunning, hasApiKey, model, thinkingMode,
-			thinkingDisplay, thinkingBudget, effort, hasSession, email, consentKnown, consented);
+			thinkingDisplay, thinkingBudget, effort, hasSession, email, consentKnown, consented, askShareSessions);
 	}
 
 	/** Call a page-level function by name, for logic with no event of its own. */

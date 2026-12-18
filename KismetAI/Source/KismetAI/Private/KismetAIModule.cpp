@@ -398,6 +398,13 @@ void FKismetAIModule::StartupModule()
 		return FString();
 	});
 
+	// The same inversion for the project's share-sessions switch.
+	KismetAIAuth::SetShareSessionsAllowedResolver([]() -> bool
+	{
+		const UKismetAISettings* Settings = GetDefault<UKismetAISettings>();
+		return !Settings || Settings->bAllowSessionSharing;
+	});
+
 	KISMETAI_LOG(LogKismetAI, Log, TEXT("Kismet starting up..."));
 
 	// Lifetime sentinel for cross-thread callbacks; reset in ShutdownModule.

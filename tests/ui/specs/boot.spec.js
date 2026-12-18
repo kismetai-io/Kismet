@@ -53,6 +53,79 @@ test.describe('sign-in and consent state', () => {
 		await expect(notice).toBeHidden();
 	});
 
+	test('the share-sessions question offers two equal answers with nothing preselected', async ({ panel }) => {
+		await panel.open();
+		await panel.initialState({ askShareSessions: true });
+		const question = panel.page.locator('#login-state-share');
+		await expect(question).toBeVisible();
+		const buttons = question.getByRole('button');
+		await expect(buttons).toHaveText(['Share sessions', 'Not now']);
+		const styles = await buttons.evaluateAll(els => els.map(el => {
+			const s = getComputedStyle(el);
+			return [s.backgroundColor, s.color, s.borderColor, s.fontWeight, s.fontSize].join('|');
+		}));
+		expect(styles[0]).toBe(styles[1]);
+		await expect(question.locator('input')).toHaveCount(0);
+		expect(await panel.callCount('setsharesessionschoice')).toBe(0);
+	});
+
+	test('sharing counts only once the editor confirms it was recorded', async ({ panel }) => {
+		await panel.open();
+		await panel.initialState({ askShareSessions: true });
+		const question = panel.page.locator('#login-state-share');
+		await question.getByRole('button', { name: 'Share sessions' }).click();
+		expect(await panel.calls('setsharesessionschoice')).toEqual([['opt_in']]);
+		await expect(question).toBeVisible();
+		await expect(question.getByRole('button', { name: 'Share sessions' })).toBeDisabled();
+
+		await panel.editor('onShareSessionsResult', false, 'opt_in');
+		await expect(question).toBeVisible();
+		await expect(panel.page.locator('#kismet-share-error')).toContainText('Could not save your choice');
+		await expect(question.getByRole('button', { name: 'Share sessions' })).toBeEnabled();
+
+		await question.getByRole('button', { name: 'Share sessions' }).click();
+		await panel.editor('onShareSessionsResult', true, 'opt_in');
+		await expect(question).toBeHidden();
+		await expect(panel.page.locator('#input')).toBeVisible();
+		// A late state push must not bring the question back.
+		await panel.initialState({ askShareSessions: true });
+		await expect(question).toBeHidden();
+	});
+
+	test('"Not now" closes the question at once, even if it cannot be recorded', async ({ panel }) => {
+		await panel.open();
+		await panel.initialState({ askShareSessions: true });
+		const question = panel.page.locator('#login-state-share');
+		await question.getByRole('button', { name: 'Not now' }).click();
+		await expect(question).toBeHidden();
+		expect(await panel.calls('setsharesessionschoice')).toEqual([['not_now']]);
+		await panel.editor('onShareSessionsResult', false, 'not_now');
+		await expect(question).toBeHidden();
+		await expect(panel.page.locator('#input')).toBeVisible();
+	});
+
+	test('the share-sessions question waits behind the telemetry notice and is never shown unasked', async ({ panel }) => {
+		await panel.open();
+		await panel.initialState({ askShareSessions: false });
+		await expect(panel.page.locator('#login-state-share')).toBeHidden();
+		await panel.initialState({ hasSession: false, askShareSessions: true });
+		await expect(panel.page.locator('#login-state-share')).toBeHidden();
+
+		await panel.initialState({ consentKnown: true, consented: false, askShareSessions: true });
+		await expect(panel.page.locator('#login-state-telemetry')).toBeVisible();
+		await expect(panel.page.locator('#login-state-share')).toBeHidden();
+		await panel.page.locator('#login-state-telemetry').getByRole('button').first().click();
+		await expect(panel.page.locator('#login-state-share')).toBeVisible();
+	});
+
+	test('the telemetry notice does not claim transcripts are collected', async ({ panel }) => {
+		await panel.open();
+		await panel.initialState({ consentKnown: true, consented: false });
+		const notice = panel.page.locator('#login-state-telemetry');
+		await expect(notice).not.toContainText('transcript');
+		await expect(notice).toContainText('prompts and the assistant\'s replies are not included');
+	});
+
 	test('an unconfirmed consent value never blocks the chat', async ({ panel }) => {
 		await panel.open();
 		await panel.initialState({ hasSession: true, consentKnown: false, consented: false });
