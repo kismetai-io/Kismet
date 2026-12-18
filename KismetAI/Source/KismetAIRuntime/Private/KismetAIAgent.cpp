@@ -3527,6 +3527,12 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 	// Telemetry: stable per-run UUID + counters for run lifecycle events.
 	// Distinct from CurrentSessionId (a session may contain many runs).
 	const FString TelemetryRunId = JournalRunId;
+	// The version that runs this run, for run_started and run_ended.
+	FString TelemetryPluginVersion;
+	if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("KismetAI")))
+	{
+		TelemetryPluginVersion = Plugin->GetDescriptor().VersionName;
+	}
 	const FDateTime TelemetryRunStartedAt = FDateTime::UtcNow();
 	int32 TelemetryMsgIdx = 0;
 	int32 TelemetryToolCalls = 0;
@@ -3572,6 +3578,10 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		KismetAITelemetry::FRunEndPayload P;
 		P.ClientRunId = TelemetryRunId;
 		P.EndedAt = FDateTime::UtcNow();
+		// A run refused before run_started is reported sends only this.
+		P.Model = Config.Model;
+		P.ModelIdSource = Config.ModelIdSource;
+		P.PluginVersion = TelemetryPluginVersion;
 		P.Status = Status;
 		P.StopReason = StopReason;
 		P.NumSteps = Step;
@@ -4104,10 +4114,7 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 		P.StartedAt = TelemetryRunStartedAt;
 		P.Model = Config.Model;
 		P.ModelIdSource = Config.ModelIdSource;
-		if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("KismetAI")))
-		{
-			P.PluginVersion = Plugin->GetDescriptor().VersionName;
-		}
+		P.PluginVersion = TelemetryPluginVersion;
 		P.SessionId = CurrentSessionId;
 		P.InitialPrompt = UserMessage;
 		P.ProjectName = FApp::GetProjectName();

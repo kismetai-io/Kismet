@@ -87,6 +87,53 @@ bool FTelemetry_OpenRuns_CrashedRunIsAbandoned::RunTest(const FString& Parameter
 	return true;
 }
 
+// The backend can see an abandoned end without ever seeing the run's start
+// (the start request was lost). The end then has to name the model itself.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTelemetry_OpenRuns_AbandonedRunKeepsItsModel, "KismetAI.Telemetry.OpenRuns.AbandonedRunKeepsItsModel",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FTelemetry_OpenRuns_AbandonedRunKeepsItsModel::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIOpenRunsTest;
+	using namespace KismetAITelemetryInternal;
+	FScopedLedger Ledger;
+
+	for (const TCHAR* Model : {TEXT("qwen3:8b"), TEXT("openrouter/deepseek/deepseek-chat"), TEXT("claude-opus-5-5")})
+	{
+		const FString Crashed = NewRunId();
+		TSharedRef<FJsonObject> Start = MakeShared<FJsonObject>();
+		SetRunIdentity(Start, Model, TEXT("settings"), TEXT("0.10.5"));
+		Start->SetStringField(TEXT("initial_prompt"), TEXT("make the door open"));
+		RecordOpenRun(Crashed, DeadPid, Start);
+
+		const TSharedPtr<FJsonObject> Body = Replay(Crashed);
+		TestTrue(TEXT("the crashed run is replayed"), Body.IsValid());
+		if (!Body.IsValid()) return false;
+		const TSharedPtr<FJsonObject> Sent = KismetAIDiagnostics::SafeProjection(Body);
+		TestEqual(FString::Printf(TEXT("the abandoned end names %s"), Model), Sent->GetStringField(TEXT("model")), FString(Model));
+		TestEqual(TEXT("it names the model's source"), Sent->GetStringField(TEXT("model_id_source")), FString(TEXT("settings")));
+		TestEqual(TEXT("it names the version that ran"), Sent->GetStringField(TEXT("plugin_version")), FString(TEXT("0.10.5")));
+		TestFalse(TEXT("the record keeps nothing else of the start"), Body->HasField(TEXT("initial_prompt")));
+	}
+
+	// A record written by an older plugin has no model; its end still replays.
+	const FString Old = NewRunId();
+	RecordOpenRun(Old, DeadPid);
+	const TSharedPtr<FJsonObject> OldBody = Replay(Old);
+	TestTrue(TEXT("a record without a model is replayed"), OldBody.IsValid());
+	TestFalse(TEXT("and invents no model"), OldBody.IsValid() && OldBody->HasField(TEXT("model")));
+
+	// A value that is not a model identifier never reaches the file.
+	const FString Bad = NewRunId();
+	TSharedRef<FJsonObject> BadStart = MakeShared<FJsonObject>();
+	SetRunIdentity(BadStart, TEXT("my private model"), TEXT("typed by hand"), TEXT("0.10.5"));
+	RecordOpenRun(Bad, DeadPid, BadStart);
+	const TSharedPtr<FJsonObject> BadBody = Replay(Bad);
+	TestTrue(TEXT("the run is still replayed"), BadBody.IsValid());
+	TestFalse(TEXT("without the rejected model"), BadBody.IsValid() && BadBody->HasField(TEXT("model")));
+	TestFalse(TEXT("or the rejected source"), BadBody.IsValid() && BadBody->HasField(TEXT("model_id_source")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTelemetry_OpenRuns_RecordedEndIsReplayed, "KismetAI.Telemetry.OpenRuns.RecordedEndIsReplayed",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FTelemetry_OpenRuns_RecordedEndIsReplayed::RunTest(const FString& Parameters)

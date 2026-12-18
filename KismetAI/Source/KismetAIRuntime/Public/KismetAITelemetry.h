@@ -52,6 +52,13 @@ namespace KismetAITelemetry
 	{
 		FString ClientRunId;
 		FDateTime EndedAt;
+		// The same three values as FRunStartPayload. runs/end repeats them
+		// because it can be the only request of a run that reaches the
+		// backend: the run was refused before its start was reported, or the
+		// start request was lost.
+		FString Model;
+		FString ModelIdSource;
+		FString PluginVersion;
 		FString Status;          // completed, failed, cancelled
 		FString StopReason;      // end_turn, max_tokens, tool_use, max_steps, error
 		int32 NumSteps = 0;
