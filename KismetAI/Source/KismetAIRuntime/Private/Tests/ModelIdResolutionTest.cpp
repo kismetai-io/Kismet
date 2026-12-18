@@ -5,6 +5,7 @@
 #include "KismetAIProviderProfile.h"
 #include "KismetAIAgent.h"
 #include "KismetAIDiagnostics.h"
+#include "KismetAITelemetryInternal.h"
 #include "Misc/AutomationTest.h"
 #include "Dom/JsonObject.h"
 
@@ -142,5 +143,43 @@ bool FModelIdResolution_RunStartProjection::RunTest(const FString& Parameters)
 	TestEqual(TEXT("model is kept"), Projected->GetStringField(TEXT("model")), FString(TEXT("qwen3:8b")));
 	TestEqual(TEXT("model_id_source is kept"), Projected->GetStringField(TEXT("model_id_source")), FString(TEXT("settings")));
 	TestEqual(TEXT("plugin_version is kept"), Projected->GetStringField(TEXT("plugin_version")), FString(TEXT("0.10.5")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModelIdResolution_RunEndNamesTheModel,
+	"KismetAI.ModelIdResolution.RunEndNamesTheModel", ModelIdResolutionTestFlags)
+bool FModelIdResolution_RunEndNamesTheModel::RunTest(const FString& Parameters)
+{
+	// runs/end is the only request of a run that is refused before its start
+	// is reported, and the only one left when the start request is lost. The
+	// backend recorded those runs with model 'unknown'. Every final status
+	// names the model, whatever characters the id has.
+	for (const TCHAR* Status : {TEXT("completed"), TEXT("failed"), TEXT("cancelled")})
+	{
+		for (const TCHAR* Model : {TEXT("qwen3:8b"), TEXT("openrouter/deepseek/deepseek-chat"),
+			TEXT("unsloth/gpt-oss-20b-GGUF:UD-Q4_K_X"), TEXT("claude-opus-5-5")})
+		{
+			KismetAITelemetry::FRunEndPayload P;
+			P.ClientRunId = TEXT("0f8fad5b-d9cb-469f-a165-70867728950e");
+			P.EndedAt = FDateTime::UtcNow();
+			P.Status = Status;
+			P.StopReason = TEXT("aborted");
+			P.Model = Model;
+			P.ModelIdSource = TEXT("custom");
+			P.PluginVersion = TEXT("0.10.6");
+			const TSharedPtr<FJsonObject> Sent = KismetAIDiagnostics::SafeProjection(KismetAITelemetryInternal::BuildRunEndBody(P));
+			const FString What = FString::Printf(TEXT("%s run on %s"), Status, Model);
+			TestEqual(What + TEXT(": model"), Sent->GetStringField(TEXT("model")), FString(Model));
+			TestEqual(What + TEXT(": model_id_source"), Sent->GetStringField(TEXT("model_id_source")), FString(TEXT("custom")));
+			TestEqual(What + TEXT(": plugin_version"), Sent->GetStringField(TEXT("plugin_version")), FString(TEXT("0.10.6")));
+			TestEqual(What + TEXT(": status"), Sent->GetStringField(TEXT("status")), FString(Status));
+		}
+	}
+
+	// No model known: the field is left out, never sent empty.
+	KismetAITelemetry::FRunEndPayload Bare;
+	Bare.ClientRunId = TEXT("0f8fad5b-d9cb-469f-a165-70867728950e");
+	Bare.Status = TEXT("failed");
+	TestFalse(TEXT("an unset model is not sent"), KismetAITelemetryInternal::BuildRunEndBody(Bare)->HasField(TEXT("model")));
 	return true;
 }

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "KismetAITelemetry.h"
 #include "CoreMinimal.h"
 
 struct FKismetAIAgentConfig;
@@ -86,8 +87,17 @@ namespace KismetAITelemetryInternal
 	// KISMET_TELEMETRY_OPEN_RUNS_DIR, else <Project>/Saved/KismetAI/telemetry/open-runs.
 	FString OpenRunsDirectory();
 
-	// Records that ClientRunId's start was sent by process Pid.
-	void RecordOpenRun(const FString& ClientRunId, uint32 Pid);
+	// Records that ClientRunId's start was sent by process Pid. RunIdentity is
+	// the run's model, model_id_source and plugin_version; an 'abandoned' end
+	// built from this record repeats them.
+	void RecordOpenRun(const FString& ClientRunId, uint32 Pid, const TSharedPtr<FJsonObject>& RunIdentity = nullptr);
+
+	// The model, model_id_source and plugin_version fields of a run body.
+	// Empty values are left out.
+	void SetRunIdentity(const TSharedRef<FJsonObject>& Body, const FString& Model, const FString& ModelIdSource, const FString& PluginVersion);
+
+	// The runs/end request body for P.
+	TSharedRef<FJsonObject> BuildRunEndBody(const KismetAITelemetry::FRunEndPayload& P);
 
 	// Marks the run as still active (moves its last-activity time to now).
 	void TouchOpenRun(const FString& ClientRunId);

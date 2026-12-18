@@ -475,7 +475,16 @@ namespace KismetAITelemetryInternal
 			: Override;
 	}
 
-	void RecordOpenRun(const FString& ClientRunId, uint32 Pid)
+	const TCHAR* const RunIdentityFields[] = { TEXT("model"), TEXT("model_id_source"), TEXT("plugin_version") };
+
+	void SetRunIdentity(const TSharedRef<FJsonObject>& Body, const FString& Model, const FString& ModelIdSource, const FString& PluginVersion)
+	{
+		if (!Model.IsEmpty()) Body->SetStringField(TEXT("model"), Model);
+		if (!ModelIdSource.IsEmpty()) Body->SetStringField(TEXT("model_id_source"), ModelIdSource);
+		if (!PluginVersion.IsEmpty()) Body->SetStringField(TEXT("plugin_version"), PluginVersion);
+	}
+
+	void RecordOpenRun(const FString& ClientRunId, uint32 Pid, const TSharedPtr<FJsonObject>& RunIdentity)
 	{
 		FString Path;
 		if (!OpenRunFile(ClientRunId, Path)) return;
@@ -484,6 +493,14 @@ namespace KismetAITelemetryInternal
 		TSharedRef<FJsonObject> Record = MakeShared<FJsonObject>();
 		Record->SetStringField(TEXT("client_run_id"), ClientRunId);
 		Record->SetNumberField(TEXT("pid"), Pid);
+		// The file is replayed as a request body, so it holds only what the
+		// upload boundary would let through.
+		const TSharedPtr<FJsonObject> Safe = KismetAIDiagnostics::SafeProjection(RunIdentity);
+		for (const TCHAR* Field : RunIdentityFields)
+		{
+			FString Value;
+			if (Safe.IsValid() && Safe->TryGetStringField(Field, Value)) Record->SetStringField(Field, Value);
+		}
 		WriteJsonFile(Path, Record);
 	}
 
@@ -554,6 +571,11 @@ namespace KismetAITelemetryInternal
 		Abandoned->SetStringField(TEXT("ended_at"), Touched.ToIso8601());
 		Abandoned->SetStringField(TEXT("status"), TEXT("abandoned"));
 		Abandoned->SetStringField(TEXT("stop_reason"), TEXT("interrupted"));
+		for (const TCHAR* Field : RunIdentityFields)
+		{
+			FString Value;
+			if (Record->TryGetStringField(Field, Value)) Abandoned->SetStringField(Field, Value);
+		}
 		for (const TCHAR* Count : { TEXT("num_steps"), TEXT("num_tool_calls"), TEXT("input_tokens"), TEXT("output_tokens"),
 			TEXT("cache_read_tokens"), TEXT("cache_creation_tokens"), TEXT("cost_usd") })
 		{
@@ -857,9 +879,7 @@ void KismetAITelemetry::ReportRunStarted(const FRunStartPayload& P)
 	TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
 	Body->SetStringField(TEXT("client_run_id"), P.ClientRunId);
 	Body->SetStringField(TEXT("started_at"), P.StartedAt.ToIso8601());
-	Body->SetStringField(TEXT("model"), P.Model);
-	if (!P.ModelIdSource.IsEmpty()) Body->SetStringField(TEXT("model_id_source"), P.ModelIdSource);
-	if (!P.PluginVersion.IsEmpty()) Body->SetStringField(TEXT("plugin_version"), P.PluginVersion);
+	KismetAITelemetryInternal::SetRunIdentity(Body.ToSharedRef(), P.Model, P.ModelIdSource, P.PluginVersion);
 	Body->SetStringField(TEXT("session_id"), P.SessionId);
 	Body->SetStringField(TEXT("initial_prompt"), P.InitialPrompt.Left(4000));
 	Body->SetStringField(TEXT("project_name"), HashProjectName(P.ProjectName));
@@ -867,7 +887,7 @@ void KismetAITelemetry::ReportRunStarted(const FRunStartPayload& P)
 	// Only a start that is sent leaves a backend row to close.
 	if (WouldSend(ECategory::Runs))
 	{
-		KismetAITelemetryInternal::RecordOpenRun(P.ClientRunId, FPlatformProcess::GetCurrentProcessId());
+		KismetAITelemetryInternal::RecordOpenRun(P.ClientRunId, FPlatformProcess::GetCurrentProcessId(), Body);
 	}
 	DispatchHttpPost(TEXT("/api/v1/telemetry/runs/start"), Body, ECategory::Runs);
 }
@@ -893,15 +913,15 @@ void KismetAITelemetry::ReportRunMessage(const FRunMessagePayload& P)
 	DispatchHttpPost(TEXT("/api/v1/telemetry/runs/message"), Body, ECategory::Runs);
 }
 
-void KismetAITelemetry::ReportRunEnded(const FRunEndPayload& P)
+TSharedRef<FJsonObject> KismetAITelemetryInternal::BuildRunEndBody(const KismetAITelemetry::FRunEndPayload& P)
 {
-	if (!GInitialized) return;
-	TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+	TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
 	Body->SetStringField(TEXT("client_run_id"), P.ClientRunId);
 	Body->SetStringField(TEXT("ended_at"), P.EndedAt.ToIso8601());
+	SetRunIdentity(Body, P.Model, P.ModelIdSource, P.PluginVersion);
 	Body->SetStringField(TEXT("status"), P.Status);
 	Body->SetStringField(TEXT("stop_reason"),
-		KismetAITelemetryInternal::RunEndStopReason(P.Status, P.StopReason, P.FailureReason));
+		RunEndStopReason(P.Status, P.StopReason, P.FailureReason));
 	Body->SetNumberField(TEXT("num_steps"), P.NumSteps);
 	Body->SetNumberField(TEXT("num_tool_calls"), P.NumToolCalls);
 	Body->SetNumberField(TEXT("input_tokens"), P.InputTokens);
@@ -918,6 +938,13 @@ void KismetAITelemetry::ReportRunEnded(const FRunEndPayload& P)
 	{
 		Body->SetStringField(TEXT("error_message"), SanitizeForTelemetry(P.ErrorMessage).Left(2000));
 	}
+	return Body;
+}
+
+void KismetAITelemetry::ReportRunEnded(const FRunEndPayload& P)
+{
+	if (!GInitialized) return;
+	const TSharedPtr<FJsonObject> Body = KismetAITelemetryInternal::BuildRunEndBody(P);
 	// Kept until the backend answers: an editor exit skips the network, and a
 	// failed request is retried by the next start.
 	if (KismetAITelemetryInternal::RecordOpenRunEnd(P.ClientRunId, KismetAIDiagnostics::SafeProjection(Body)))
