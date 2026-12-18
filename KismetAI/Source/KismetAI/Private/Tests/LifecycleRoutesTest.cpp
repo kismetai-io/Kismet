@@ -13,6 +13,7 @@
 #include "DisposableContent.h"
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "HttpServerResponse.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -268,26 +269,29 @@ bool FLifecycle_QuitUnsavedGate::RunTest(const FString& Parameters)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLifecycle_QuitDiscardAndUnsaveable, "KismetAI.Lifecycle.QuitDiscardAndUnsaveable", LifecycleFlags)
 bool FLifecycle_QuitDiscardAndUnsaveable::RunTest(const FString& Parameters)
 {
-	// Never saved and under /Temp/, like a new level: saving it needs a name.
+	// What File > New Level makes: a world in a /Temp/ package. Only worlds count
+	// as unsaved there; the engine ignores other dirty /Temp/ packages.
 	const FString Name = TEXT("/Temp/__KismetLifecycle_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
-	UPackage* Package = MakeDirtyBlueprint(Name);
+	UPackage* Package = CreatePackage(*Name);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Inactive, /*bInformEngineOfWorld=*/false,
+		*FPackageName::GetShortName(Name), Package);
+	if (!TestNotNull(TEXT("unsaved level created"), World)) return false;
+	World->SetFlags(RF_Public | RF_Standalone);
+	Package->MarkPackageDirty();
 	ON_SCOPE_EXIT
 	{
 		Package->SetDirtyFlag(false);
-		KismetAIDisposableContent::ForgetUndoHistory();
+		World->ClearFlags(RF_Public | RF_Standalone);
+		World->DestroyWorld(/*bInformEngineOfWorld=*/false);
 	};
 	FScopedSeams Seams(Name);
-	if (!Health()->Strings(TEXT("dirty_packages")).Contains(Name))
-	{
-		AddInfo(TEXT("This engine version does not list /Temp packages as dirty"));
-	}
-	else
-	{
-		const auto Refused = Quit(TEXT("{\"unsaved\":\"save\"}"));
-		TestEqual(TEXT("a package without a name cannot be saved quietly"), Refused->Status, 409);
-		TestEqual(TEXT("code"), Refused->ErrorCode(), FString(TEXT("UNSAVEABLE_PACKAGES")));
-		TestFalse(TEXT("no quit"), Seams.Lifecycle.IsQuitPending());
-	}
+	if (!TestTrue(TEXT("the unsaved level is listed"), Health()->Strings(TEXT("dirty_packages")).Contains(Name))) return false;
+
+	const auto Refused = Quit(TEXT("{\"unsaved\":\"save\"}"));
+	TestEqual(TEXT("a level without a name cannot be saved quietly"), Refused->Status, 409);
+	TestEqual(TEXT("code"), Refused->ErrorCode(), FString(TEXT("UNSAVEABLE_PACKAGES")));
+	TestTrue(TEXT("names the level"), Refused->Strings(TEXT("packages")).Contains(Name));
+	TestFalse(TEXT("no quit"), Seams.Lifecycle.IsQuitPending());
 	TestEqual(TEXT("discard quits"), Quit(TEXT("{\"unsaved\":\"discard\"}"))->Status, 200);
 	TestTrue(TEXT("discard does not save"), Package->IsDirty());
 	TestTrue(TEXT("quit ran"), PumpUntil([&]() { return *Seams.Quits == 1; }));
