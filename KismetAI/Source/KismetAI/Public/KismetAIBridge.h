@@ -127,6 +127,15 @@ public:
 	UFUNCTION()
 	void AcceptTelemetryConsent();
 
+	// --- Share sessions (opt-in) ---
+
+	/** Records the answer to the one-time "Share sessions" question
+	 *  ("opt_in" or "not_now"; "opt_out" is also accepted) server-side. Pushes
+	 *  window.onShareSessionsResult(ok, action) to JS; on success also
+	 *  re-pushes the initial state so the question clears. */
+	UFUNCTION()
+	void SetShareSessionsChoice(const FString& Action);
+
 	// --- Bottom nudge card (email opt-in, Discord / GitHub) ---
 
 	/** Returns JSON for the nudge cards: {signedIn, marketingKnown,
