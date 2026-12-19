@@ -30,6 +30,19 @@ States: `Down`, `Building`, `Launching`, `Ready`, `Crashed`. The rules are in `s
 - State and logs are in `<Project>/Saved/KismetAI/supervisor`. The attached project is in
   `%USERPROFILE%\.kismet-app`, or in `KISMET_APP_HOME`.
 
+## Agent host
+
+`agent-host/` is an Unreal Program that runs the plugin's agent loop without an editor. The app starts it
+as a child process. The protocol is in [docs/protocol.md](docs/protocol.md). To build and test it:
+
+```
+powershell agent-host\setup.ps1
+<engine>\Engine\Build\BatchFiles\Build.bat KismetAgentHost Win64 Shipping -Project=<full path>\agent-host\KismetAgentHost.uproject -WaitMutex
+python agent-host\host_test.py agent-host\Binaries\Win64\KismetAgentHost-Win64-Shipping.exe <empty folder>
+```
+
+The test needs no key and no network: `tests/fake_model.py` stands in for the provider.
+
 ## Development
 
 `cargo test` needs no Unreal Engine. The diagnostic fixtures in `tests/fixtures` are real UBT output

@@ -9,3 +9,8 @@ DerivedDataCache/
 /spikes/runtime-host/program/Scripts
 /spikes/runtime-host/program/.embed-config
 /spikes/runtime-host/program/Source/KismetAIRuntime
+/Engine/
+/agent-host/Config
+/agent-host/Scripts
+/agent-host/.embed-config
+/agent-host/Source/KismetAIRuntime
