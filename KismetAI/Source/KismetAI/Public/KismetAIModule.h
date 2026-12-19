@@ -268,6 +268,13 @@ public:
 	// <Saved>/KismetAI/checkpoints; empty restores the default. Game thread,
 	// with no run active. Installed per test by Tests/KismetAITestSandbox.cpp.
 	KISMETAI_API void SetCheckpointRootForTests(const FString& Root);
+	// Test seam: while on, the agent config is the one startup builds before it
+	// reads settings.json, plus whatever settings.json the config folder holds
+	// now. With KISMET_CONFIG_DIR pointed at an empty folder that means no user
+	// setting (model, provider, run limits) reaches a test. Startup's KISMETAI_*
+	// overrides are not reapplied. Off puts the previous config back. Game
+	// thread. Installed per test by Tests/KismetAITestSandbox.cpp.
+	KISMETAI_API void SetSettingsIsolatedForTests(bool bIsolated);
 	// The run whose checkpoints the session's pending diff covers.
 	FString GetDiffRunId(const FString& SessionId) const;
 	bool HasPendingDiff() const;
@@ -582,6 +589,10 @@ private:
 
 	// Agent config (populated from env vars on startup)
 	FKismetAIAgentConfig AgentConfig;
+	// AgentConfig as it stood at startup just before LoadSettings, and the config
+	// set aside while SetSettingsIsolatedForTests is on.
+	FKismetAIAgentConfig AgentConfigBeforeSettings;
+	TOptional<FKismetAIAgentConfig> AgentConfigOutsideIsolation;
 
 	// Shared tool policy (see GetToolPolicy and FKismetAIToolPolicySlot).
 	TSharedRef<FKismetAIToolPolicySlot, ESPMode::ThreadSafe> ToolPolicySlot =
