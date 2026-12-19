@@ -1,0 +1,14 @@
+Using bundled DotNet SDK version: 10.0 win-x64
+Running UnrealBuildTool: dotnet "..\..\Engine\Binaries\DotNET\UnrealBuildTool\UnrealBuildTool.dll" KismetDevProjectEditor Win64 Development -Project=C:\Users\dev\source\repos\KismetDevProject\KismetDevProject.uproject -WaitMutex
+Log file: C:\Users\dev\AppData\Local\UnrealBuildTool\Log.txt
+Determining max actions to execute in parallel (20 physical cores, 28 logical cores)
+  Executing up to 20 processes, one per physical core
+UbaServer - Listening on 0.0.0.0:1345
+Invalidating makefile for KismetDevProjectEditor (.embed-config deleted)
+UHT compiled-in object format Default
+C:\Users\dev\source\repos\KismetDevProject\Source\KismetDevProject\BadHeader.h(9): Error: Unable to find 'class', 'delegate', 'enum', or 'struct' with name 'FNoSuchType'
+Unhandled 1 aggregate exceptions
+
+Result: Failed (OtherCompilationError)
+Total execution time: 2.57 seconds
+Trace written to file C:\Users\dev\AppData\Local\UnrealBuildTool\Trace.uba with size 2.3kb
