@@ -128,10 +128,23 @@ bool FKismetAISessionStorage::AppendEntry(const FString& SessionId, TSharedPtr<F
 		}
 	}
 
-	if (FFileHelper::SaveStringToFile(Line, *FilePath,
-			FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM,
-			&IFileManager::Get(),
-			FILEWRITE_Append))
+	// On Windows a program that reads the file, such as a session list or a virus
+	// scanner, can make the open fail for a moment. Only the open is tried again:
+	// repeating a write could leave the record twice.
+	TUniquePtr<FArchive> Writer;
+	for (int32 Attempt = 0; Attempt < 40 && !Writer; ++Attempt)
+	{
+		if (Attempt > 0) { FPlatformProcess::Sleep(0.025f); }
+		Writer.Reset(IFileManager::Get().CreateFileWriter(*FilePath, FILEWRITE_Append | FILEWRITE_AllowRead | FILEWRITE_Silent));
+	}
+	bool bWritten = false;
+	if (Writer)
+	{
+		const FTCHARToUTF8 Utf8(*Line);
+		Writer->Serialize(const_cast<ANSICHAR*>(reinterpret_cast<const ANSICHAR*>(Utf8.Get())), Utf8.Length());
+		bWritten = Writer->Close();
+	}
+	if (bWritten)
 	{
 		EnsurePrivateMode(FilePath);
 		return true;

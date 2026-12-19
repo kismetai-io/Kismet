@@ -15,7 +15,9 @@
 #include "KismetAIJournalReducer.h"
 #include "KismetAISessionStorage.h"
 #include "KismetAIToolCallJournal.h"
+#include "Async/Async.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
@@ -815,5 +817,43 @@ bool FJournalRecovery_CanonicalKeepsProviderData::RunTest(const FString& Paramet
 	TestTrue(TEXT("request: other blocks and fields kept"), Dump(Request).Contains(TEXT("provider_meta")) && Dump(Request).Contains(TEXT("server_tool_use")));
 	TestEqual(TEXT("the snapshot is not mutated by projecting"), Dump(KismetAIAgentCodec::ToAnthropicArray(Snap.Messages)), Canonical);
 	TestEqual(TEXT("LoadMessages is that projection"), Dump(FKismetAISessionStorage::LoadMessages(File.SessionId)), Dump(Request));
+	return true;
+}
+
+// A session list, the panel or a virus scanner can read a journal at the moment a
+// run appends to it. That must not end the run, and must not write a record twice.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJournalRecovery_AppendWhileRead, "KismetAI.JournalRecovery.AppendWhileAnotherProgramReads", JournalRecoveryTestFlags)
+bool FJournalRecovery_AppendWhileRead::RunTest(const FString& Parameters)
+{
+	const JournalRecoveryTest::FJournalFile File(TEXT("{\"type\":\"user_message\",\"content\":\"first\"}\n"));
+	IPlatformFile& Platform = FPlatformFileManager::Get().GetPlatformFile();
+	const auto Append = [&File](const TCHAR* Text)
+	{
+		const TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+		Entry->SetStringField(TEXT("type"), TEXT("user_message"));
+		Entry->SetStringField(TEXT("content"), Text);
+		return FKismetAISessionStorage::AppendEntry(File.SessionId, Entry);
+	};
+	{
+		const TUniquePtr<IFileHandle> Reader(Platform.OpenRead(*File.Path(), /*bAllowWrite*/ true));
+		TestTrue(TEXT("the file is open for reading"), Reader.IsValid());
+		TestTrue(TEXT("a reader that allows writers does not matter"), Append(TEXT("second \u00e9")));
+	}
+	TUniquePtr<IFileHandle> Blocker(Platform.OpenRead(*File.Path()));
+	TestTrue(TEXT("the file is open again"), Blocker.IsValid());
+	const TFuture<void> Release = Async(EAsyncExecution::Thread, [&Blocker]
+	{
+		FPlatformProcess::Sleep(0.2f);
+		Blocker.Reset();
+	});
+	TestTrue(TEXT("a reader that blocks writers for a moment is waited for"), Append(TEXT("third")));
+	Release.Wait();
+
+	FString Text;
+	FFileHelper::LoadFileToString(Text, *File.Path());
+	TArray<FString> Lines;
+	Text.ParseIntoArrayLines(Lines);
+	TestEqual(TEXT("each record is there once"), Lines.Num(), 3);
+	TestTrue(TEXT("as UTF-8"), Lines.Num() == 3 && Lines[1].Contains(TEXT("second \u00e9")) && Lines[2].Contains(TEXT("third")));
 	return true;
 }
