@@ -36,3 +36,15 @@ failure: the turn still says `ok=1`, with no prompt, tools, models or providers.
 but not the `KISMETAI_EMBED_CONFIG` variable.
 
 The Shipping exe runs alone in an empty folder. It needs the VC++ runtime.
+
+## Model calls
+
+`live_test.py` runs the exe with the runtime's real `curl.exe` client against `fake_model_server.py`, a
+local stand-in for Anthropic. It needs no key and no outside network:
+
+```
+python live_test.py program\Binaries\Win64\RuntimeHost-Win64-Shipping.exe <empty work folder>
+```
+
+It covers streaming, a tool call, cancel, resume in a new process, a rate limit, a dropped connection, an
+overloaded server and a bad key. `LiveTurn.h` lists the arguments, and can also use a real key from a file.
