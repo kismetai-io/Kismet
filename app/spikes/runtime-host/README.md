@@ -3,8 +3,8 @@
 Runs one scripted model turn through the plugin's `KismetAIRuntime` outside the editor. Background
 and results: [spike 1](../../docs/spikes.md#1-runtime-hosting).
 
-`game` builds on a launcher engine. `program` needs a source engine, and **has never been compiled**:
-UBT refused the target before reaching its code, so expect to fix something.
+`game` builds on a launcher engine. `program` needs a source engine: UBT refuses Program targets on an
+installed one. It also needs Python on PATH, to compile the plugin's `Config` files in.
 
 Link the plugin into both projects first, in PowerShell:
 
@@ -19,11 +19,20 @@ Then build with the source engine's own UBT. The full editor is not needed:
 <engine>\Engine\Build\BatchFiles\Build.bat RuntimeHost Win64 Development -Project=<full path>\program\RuntimeHost.uproject -WaitMutex
 ```
 
-Build `Shipping` as well. Run the Development exe: it passes when it logs `RUNTIME_HOST ok=1` and
-exits with code 0.
+Build `Shipping` as well. The exes are in `program\Binaries\Win64`. Set `KISMET_CONFIG_DIR` to an empty
+folder before running one, or it uses your own Kismet settings.
 
-To report: does it build unmodified, exe size and DLLs for both configurations, seconds from start to
-exit, and build time. The Game target to compare with: 102 MB Shipping plus 21 MB of DLLs, 2.1 s.
+It passes when it prints `RUNTIME_HOST ok=1` and `config=1` and exits with code 0:
 
-A Program target does not load the KismetAI plugin, so the runtime's lookups of its `Config` folder
-through `IPluginManager` find nothing. Whether a turn needs those files is part of the question.
+| Exit code | Meaning |
+|---|---|
+| 0 | The turn ran and used its `Config` files |
+| 1 | The turn failed |
+| 2 | The turn ran, but without its `Config` files |
+
+A Program target does not load the KismetAI plugin, so the runtime cannot find `Config` on disk.
+`setup.ps1` writes `program\.embed-config`, which compiles the files in. Set it to `0` to see the
+failure: the turn still says `ok=1`, with no prompt, tools, models or providers. UBT tracks this file,
+but not the `KISMETAI_EMBED_CONFIG` variable.
+
+The Shipping exe runs alone in an empty folder. It needs the VC++ runtime.
