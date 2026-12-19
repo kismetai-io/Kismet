@@ -24,7 +24,7 @@ test suite's scripted model client: no network, no key.
 
 **Result.**
 
-- **Program target: works, with the runtime module unchanged.** It prints `ok=1 config=1` and exits with
+- **Program target: works.** The runtime module needed no change to build or run. It prints `ok=1 config=1` and exits with
   code 0 in Development and Shipping.
 - **Game target: works too**, on an installed engine. The turn must run before the engine loads content
   (module phase `PostConfigInit`), because full startup without cooked content asserts in
@@ -94,8 +94,31 @@ The largest parts of the Shipping exe, from its link map (in memory, so the tota
 The program project also builds and passes from a clean checkout by following its README, on an engine
 whose editor had already been built.
 
-**Not tested.** A real model call (the runtime starts Windows' `curl.exe` for it), sign-in and telemetry
-(engine HTTP), a PC that never had the engine, and more than one turn in a process.
+**Model calls.** `live_test.py` runs the host with the runtime's real `curl.exe` client against a fake
+Anthropic server on the same PC. The run is on a worker thread while the main thread ticks. All eight cases
+pass in Shipping and Development:
+
+| Case | Result |
+|---|---|
+| Streamed answer | First text after 0.14 s of a 3.7 s answer |
+| Tool call | Two requests; the answer uses the (canned) tool result |
+| Cancel while streaming | Returns in 0.09 s, and the server sees the connection close |
+| Resume in a new process | The model gets the earlier conversation |
+| Rate limited once | Retries and completes |
+| Connection dropped in mid-answer | Retries and completes |
+| Overloaded, bad key | Fails with a clear error event, after one retry and none |
+
+- **This found a bug in the runtime, now fixed.** Text never streamed on Windows: the runtime opened the
+  response file without write sharing, Windows refused while `curl` was writing it, and the whole answer
+  came in one burst at the end (first text at 3.54 s). The editor plugin uses the same code. With the fix
+  the plugin's automation suite passes on the source engine: 1,303 of 1,303.
+- **Still open: `retry-after` is ignored.** The client cannot see the header through `curl`. Told to wait 1 s,
+  it retried after about 0.6 s.
+- After a dropped connection the text starts again from the beginning. The UI has to discard the first
+  attempt when a new `attempt_start` arrives.
+
+**Not tested.** A successful call to a real provider (a made-up key got the expected 401 from Anthropic over
+HTTPS), sign-in and telemetry (engine HTTP), and a PC that never had the engine.
 
 **Consequence.** The ways to host the loop:
 
