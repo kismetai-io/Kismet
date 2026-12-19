@@ -1,0 +1,9 @@
+/target/
+/.dev/
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+/spikes/runtime-host/game/Plugins/
+/spikes/runtime-host/program/Config
+/spikes/runtime-host/program/Source/KismetAIRuntime
