@@ -14,3 +14,4 @@ DerivedDataCache/
 /agent-host/Scripts
 /agent-host/.embed-config
 /agent-host/Source/KismetAIRuntime
+/desktop/gen/

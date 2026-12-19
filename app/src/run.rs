@@ -36,6 +36,9 @@ pub struct Finished {
     pub outcome: String,
     pub text: String,
     pub error: Option<String>,
+    /// Assets that the run changed in the editor and did not save. The plugin
+    /// calls such a run "partial".
+    pub unsaved: Vec<String>,
 }
 
 pub fn sessions_dir(project: &Project) -> PathBuf {
@@ -104,6 +107,7 @@ pub fn run(project: &Project, request: &Request, cancel: &Cancel, observe: Obser
         outcome: "failed".into(),
         text: String::new(),
         error: Some("the agent host ended unexpectedly. The session can be resumed".into()),
+        unsaved: Vec::new(),
     };
     let mut calls: HashMap<String, Cancel> = HashMap::new();
     let mut cancelled_at: Option<Instant> = None;
@@ -148,6 +152,11 @@ pub fn run(project: &Project, request: &Request, cancel: &Cancel, observe: Obser
             "tool_cancel" => {
                 if let Some(stop) = calls.get(&text("call")) {
                     stop.set();
+                }
+            }
+            "agent" => {
+                if let Some(packages) = event["data"]["completion_summary"]["unsaved_packages"].as_array() {
+                    finished.unsaved = packages.iter().filter_map(|p| p.as_str().map(String::from)).collect();
                 }
             }
             "rejected" => {

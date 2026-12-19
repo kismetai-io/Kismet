@@ -160,8 +160,12 @@ impl Tools {
     /// the editor's state afterwards.
     fn command(&self, cancel: &Cancel, code: &str, work: impl FnOnce(&mut Session) -> Result<Value>) -> Reply {
         let heard = Arc::new(Mutex::new(Vec::new()));
-        let (copy, observe) = (heard.clone(), self.observe.clone());
-        let sink = Sink::Events(Box::new(move |event| {
+        let (copy, observe, files) = (heard.clone(), self.observe.clone(), self.files.clone());
+        let sink = Sink::Events(Box::new(move |mut event| {
+            // The path the model and the person use, not the compiler's.
+            if let Some(file) = event["file"].as_str() {
+                event["file"] = files.relative(Path::new(file)).into();
+            }
             copy.lock().unwrap().push(event.clone());
             observe(event);
         }));
@@ -172,7 +176,7 @@ impl Tools {
             state = json!(s.store.read()?.state);
             result
         });
-        let mut details = self.report(&heard.lock().unwrap());
+        let mut details = report(&heard.lock().unwrap());
         details["editor_state"] = state;
         match result {
             Ok(data) => {
@@ -183,50 +187,6 @@ impl Tools {
             }
             Err(error) => Reply::failed(code, &format!("{error:#}"), details),
         }
-    }
-
-    fn report(&self, heard: &[Value]) -> Value {
-        // The runtime cuts an error result at 5000 characters. This list comes first
-        // in it, so a longer one would push out the message and the editor's state.
-        const MAX: usize = 3500;
-        let of = |kind: &str| heard.iter().filter(|e| e["event"] == kind).cloned().collect::<Vec<_>>();
-        let mut out = json!({});
-        let mut diagnostics = of("diagnostic");
-        // Errors first: they are what the next edit is about.
-        diagnostics.sort_by_key(|d| d["severity"] != "error");
-        let mut size = 0;
-        let mut shown = 0;
-        for d in &mut diagnostics {
-            if let Some(file) = d["file"].as_str() {
-                d["file"] = self.files.relative(Path::new(file)).into();
-            }
-            if let Some(message) = d["message"].as_str().filter(|m| m.len() > 600) {
-                d["message"] = message.chars().take(600).collect::<String>().into();
-            }
-            d.as_object_mut().map(|d| d.remove("event"));
-            size += d.to_string().len();
-            if size > MAX {
-                break;
-            }
-            shown += 1;
-        }
-        if shown < diagnostics.len() {
-            out["diagnostics_not_shown"] = (diagnostics.len() - shown).into();
-            diagnostics.truncate(shown);
-        }
-        if !diagnostics.is_empty() {
-            out["diagnostics"] = diagnostics.into();
-        }
-        let notes: Vec<Value> = of("note").into_iter().map(|n| n["message"].clone()).collect();
-        if !notes.is_empty() {
-            out["notes"] = notes.into();
-        }
-        for result in of("result") {
-            if let Some(passed) = result["passed"].as_u64() {
-                out["tests_passed"] = passed.into();
-            }
-        }
-        out
     }
 
     // ── editor tools ────────────────────────────────────────────────────────
@@ -313,6 +273,48 @@ impl Tools {
     }
 }
 
+/// What a command reported, for the model.
+fn report(heard: &[Value]) -> Value {
+    // The runtime cuts an error result at 5000 characters. This list comes first
+    // in it, so a longer one would push out the message and the editor's state.
+    const MAX: usize = 3500;
+    let of = |kind: &str| heard.iter().filter(|e| e["event"] == kind).cloned().collect::<Vec<_>>();
+    let mut out = json!({});
+    let mut diagnostics = of("diagnostic");
+    // Errors first: they are what the next edit is about.
+    diagnostics.sort_by_key(|d| d["severity"] != "error");
+    let mut size = 0;
+    let mut shown = 0;
+    for d in &mut diagnostics {
+        if let Some(message) = d["message"].as_str().filter(|m| m.len() > 600) {
+            d["message"] = message.chars().take(600).collect::<String>().into();
+        }
+        d.as_object_mut().map(|d| d.remove("event"));
+        size += d.to_string().len();
+        if size > MAX {
+            break;
+        }
+        shown += 1;
+    }
+    if shown < diagnostics.len() {
+        out["diagnostics_not_shown"] = (diagnostics.len() - shown).into();
+        diagnostics.truncate(shown);
+    }
+    if !diagnostics.is_empty() {
+        out["diagnostics"] = diagnostics.into();
+    }
+    let notes: Vec<Value> = of("note").into_iter().map(|n| n["message"].clone()).collect();
+    if !notes.is_empty() {
+        out["notes"] = notes.into();
+    }
+    for result in of("result") {
+        if let Some(passed) = result["passed"].as_u64() {
+            out["tests_passed"] = passed.into();
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,18 +360,16 @@ mod tests {
 
     #[test]
     fn a_long_list_of_errors_is_cut_before_the_runtime_cuts_it() {
-        let (project, dir) = project("long");
         let diagnostic = |severity: &str, line: u32| {
             json!({ "event": "diagnostic", "severity": severity, "line": line, "code": "C1", "file": "x.cpp", "message": "m".repeat(900) })
         };
         let mut heard: Vec<Value> = (0..40).map(|i| diagnostic("warning", i)).collect();
         heard.push(diagnostic("error", 77));
-        let report = tools(&project).report(&heard);
+        let report = report(&heard);
         assert!(report.to_string().len() < 4000);
         assert_eq!(report["diagnostics"][0]["line"], 77, "errors come first");
         let shown = report["diagnostics"].as_array().unwrap().len();
         assert_eq!(report["diagnostics_not_shown"], 41 - shown);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

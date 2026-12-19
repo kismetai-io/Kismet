@@ -8,8 +8,8 @@ Branch `app-mvp`, from `runtime-host-program` rebased on `main` (0.10.6). Nothin
 | 1. Agent host | Done and verified |
 | 2. Tools | Done and verified |
 | 3. Headless run | Done and verified |
-| 4. Desktop UI | In progress |
-| 5. Installer | Not started |
+| 4. Desktop UI | Done and verified |
+| 5. Installer | In progress |
 
 ## Verified
 
@@ -38,6 +38,29 @@ on `-warp`. All 8 cases pass:
 | Refused key | The run fails with the provider's reason. |
 | Key leak | The key is in no file and no output. |
 
+**4. Desktop UI.** Tauri 2 with WebView2, over the same core as the command line. 13 of 13 tests of the UI logic pass.
+`desktop/test/window_test.mjs` clicks and types in the real window, with a real project, an editor on `-warp` and the fake model.
+All 13 checks pass. Screenshots: [screens](screens).
+
+| Check | Evidence |
+|---|---|
+| Attach | A wrong path is refused. A file can be chosen in the Windows file dialog. The six checks are listed. |
+| Settings | The key goes to Credential Manager, is never sent back to the window, is in no file, and can be deleted. |
+| The run of milestone 3 | Launch button, two new C++ files, `C2065` shown with file and line, fix, restart, a Blueprint of the new class, saved. 104 s. |
+| Stop | 0.2 s while an answer streams. |
+| Resume | The app was ended and opened again. The editor was still Ready, the session with its diagnostic was there, and it went on. |
+| Retried attempt | The text of a dropped attempt leaves the screen and only the second one stays. |
+| Unsaved work | Quit names the unsaved asset and asks. Discard then quits. |
+
+The test found three faults, all fixed:
+
+- **A run could end because something else read its session file.** The plugin's journal could not be appended to while another
+  program had it open, and the window's session list reads those files. The plugin now lets others read, and tries for up to 1 s
+  when one blocks it. The new automation test fails with the old code.
+- **After a failed build the editor starts with a message box ("Missing ... Modules"), and `launch` waited up to 30 minutes.**
+  It now stops after 30 s and names the box.
+- A run that left an asset unsaved ended with no reason given. `kismet run` and the window now name the assets.
+
 ## Failed, and what was done
 
 - **Live Coding cannot start on this PC, and then the editor hangs when it quits.** The engine's `LiveCodingConsole.exe` crashes
@@ -49,8 +72,11 @@ on `-warp`. All 8 cases pass:
 
 - **A run can end as `uncertain` although its goal was reached.** The plugin's runtime says so when an edit failed without
   evidence of its effect, such as a Blueprint of a class that is not compiled yet. That rule was not changed. `kismet run` then exits with 1.
+- The window was not tried on a PC with a GPU, with more than one monitor, or with a screen reader.
+- Closing the window during a run stops the run. The session can be resumed. This was tested with `kismet run`, not with the window.
+- The text of an answer that was stopped is not in the session file, so it is gone when the session is opened again.
+- "Save and go on" was not clicked by the test, only "Discard changes".
 - `run_tests` as an agent tool has only its refusal tested. `kismet test`, which it calls, was tested in the spikes.
-
 - `retry-after` needs curl 7.83 or later. With an older one the runtime uses its own delay, as before.
 
 ## Decisions to review
@@ -71,3 +97,7 @@ on `-warp`. All 8 cases pass:
 9. **A run takes a permission grant in the editor** to create and edit assets under `/Game`, for at most 12 hours, and gives it back at
    the end. That is what the plugin's own panel may do. Deleting assets is not included.
 10. **`Saved/KismetAI` cannot be read by the agent's file tools**, because it holds tokens and other conversations.
+11. **The plugin's journal writer was changed** (its own commit), because the fault ended runs. It affects the plugin's own panel too.
+12. **The window can be opened with a debugging port**, only when `KISMET_DESKTOP_DEBUG_PORT` is set. The window test needs it. A program
+    that can set this variable already runs as the same user.
+13. **Milestones 2 and 3 share one commit.** They were tested together.

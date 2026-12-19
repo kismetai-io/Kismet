@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kismet</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <div id="project"><span id="project-name">No project</span><button id="change-project" class="link">Attach…</button></div>
+  <div id="editor">
+    <span id="editor-state" data-state="none" role="status">No project</span>
+    <button data-editor="launch">Launch</button>
+    <button data-editor="restart">Restart</button>
+    <button data-editor="quit">Quit</button>
+  </div>
+  <button id="open-settings">Settings</button>
+</header>
+<div id="notice" role="alert" hidden><span></span>
+  <button id="notice-save" hidden>Save and go on</button>
+  <button id="notice-discard" hidden>Discard changes</button>
+  <button id="notice-close" aria-label="Close">×</button></div>
+<main>
+  <nav aria-label="Sessions">
+    <button id="new-session">New session</button>
+    <ul id="sessions"></ul>
+  </nav>
+  <section id="chat">
+    <div id="transcript" aria-live="polite"></div>
+    <form id="composer">
+      <textarea id="prompt" rows="3" placeholder="What should change in this project?"></textarea>
+      <button id="send" type="submit">Send</button>
+      <button id="stop" type="button" hidden>Stop</button>
+    </form>
+  </section>
+</main>
+<dialog id="attach-dialog">
+  <form method="dialog">
+    <h2>Attach a project</h2>
+    <label>Project file (.uproject)
+      <span class="row"><input id="attach-path" spellcheck="false"><button id="attach-browse" type="button">Browse…</button></span></label>
+    <ul id="checks"></ul>
+    <p id="attach-error" class="error" hidden></p>
+    <div class="actions"><button id="attach-cancel" value="cancel">Close</button><button id="attach-go" type="button" class="main">Check and attach</button></div>
+  </form>
+</dialog>
+<dialog id="settings-dialog">
+  <form method="dialog">
+    <h2>Settings</h2>
+    <label>Provider <select id="set-provider"></select></label>
+    <label>Model <input id="set-model" list="models" spellcheck="false"><datalist id="models"></datalist></label>
+    <label>API key <input id="set-key" type="password" autocomplete="off"><small id="key-state"></small></label>
+    <button id="delete-key" type="button" class="link" hidden>Delete the stored key</button>
+    <label>Server address <input id="set-base" spellcheck="false"><small>Empty: the provider's own address</small></label>
+    <label>Editor arguments <input id="set-args" spellcheck="false"><small>For editors started from here, such as -warp on a PC without a GPU</small></label>
+    <p id="settings-error" class="error" hidden></p>
+    <div class="actions"><button value="cancel">Cancel</button><button id="settings-save" type="button" class="main">Save</button></div>
+  </form>
+</dialog>
+</body>
+</html>

@@ -1,3 +1,7 @@
+[workspace]
+members = ["desktop"]
+default-members = ["."]
+
 [package]
 name = "kismet"
 version = "0.1.0"

@@ -150,8 +150,19 @@ pub fn processes_named(prefix: &str) -> Vec<(u32, String)> {
 /// Titles of a process's visible top-level windows. A modal dialog stops the
 /// editor's HTTP server, so its title is the only sign of what it waits for.
 pub fn window_titles(pid: u32) -> Vec<String> {
+    windows(pid, false)
+}
+
+/// The same for Windows message boxes only. The engine uses them before its own
+/// windows exist, such as "Missing MyGame Modules".
+pub fn message_boxes(pid: u32) -> Vec<String> {
+    windows(pid, true)
+}
+
+fn windows(pid: u32, message_boxes: bool) -> Vec<String> {
     struct Search {
         pid: u32,
+        message_boxes: bool,
         titles: Vec<String>,
     }
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
@@ -160,13 +171,17 @@ pub fn window_titles(pid: u32) -> Vec<String> {
         GetWindowThreadProcessId(window, &mut pid);
         if pid == search.pid && IsWindowVisible(window) != 0 {
             let mut text = [0u16; 256];
+            GetClassNameW(window, text.as_mut_ptr(), text.len() as i32);
+            if search.message_boxes && from_wide(&text) != "#32770" {
+                return 1;
+            }
             if GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32) > 0 {
                 search.titles.push(from_wide(&text));
             }
         }
         1
     }
-    let mut search = Search { pid, titles: Vec::new() };
+    let mut search = Search { pid, message_boxes, titles: Vec::new() };
     unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) };
     search.titles
 }

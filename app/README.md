@@ -1,7 +1,9 @@
 # kismet
 
-Runs an Unreal Editor from outside it, so work on a project survives the editor closing and
-reopening. This is the headless part: no agent loop and no UI yet.
+Runs an Unreal Editor and an AI agent from outside the editor, so work on a project survives the editor
+closing and reopening. One run can edit C++, build, restart the editor and work on Blueprints.
+
+There are two ways in over the same core: the command line `kismet`, and the desktop app in `desktop/`.
 
 ```
 kismet attach <uproject> [--config-dir DIR]   check engine, toolchain and plugin; adopt a running editor
@@ -12,9 +14,13 @@ kismet quit [--save | --discard]              quit and wait until the process is
 kismet restart [--save | --discard]           quit, build, launch
 kismet patch                                  compile C++ changes into the running editor
 kismet test [filter]                          automation tests in a separate headless editor
+kismet run "<prompt>" [-- ARGS]               run the agent; ARGS go to the editors it starts
+kismet run --resume[=SESSION] ["<prompt>"]    continue the latest run, or that session
+kismet forget                                 delete the app's settings and stored provider keys
 ```
 
-`--json` prints one object per line: `transition`, `diagnostic`, `note` and a final `result`.
+`--json` prints one object per line: `transition`, `diagnostic`, `note`, for `attach` one `check` per
+requirement, for `run` also the host's events ([docs/protocol.md](docs/protocol.md)), and a final `result`.
 The exit code is 0 only when the command did what it says.
 
 States: `Down`, `Building`, `Launching`, `Ready`, `Crashed`. The rules are in `src/machine.rs`.
@@ -29,6 +35,33 @@ States: `Down`, `Building`, `Launching`, `Ready`, `Crashed`. The rules are in `s
   starts a new monitor.
 - State and logs are in `<Project>/Saved/KismetAI/supervisor`. The attached project is in
   `%USERPROFILE%\.kismet-app`, or in `KISMET_APP_HOME`.
+
+## Agent runs
+
+`kismet run` takes `--provider`, `--model`, `--base-url` and `--read-only`. Without them it uses the settings of the
+desktop app (`settings.json` in the app's folder). The key comes from `KISMET_API_KEY`, or from Windows Credential Manager,
+where the desktop app stores it as `KismetApp/<provider>`. Ctrl+C stops the run, and the session can be resumed.
+
+The agent has two kinds of tools:
+
+- **Editor tools** are the plugin's own. The app calls them over the plugin's `/mcp` route, found through the lockfile. For a
+  run it takes a grant to create and edit assets under `/Game`, and gives it back at the end. Without a running editor the model
+  gets `EDITOR_NOT_READY` with the editor's state, and the run goes on.
+- **App tools** are `read_file`, `search_files`, `edit_file`, `write_file`, `build_project`, `restart_editor`, `patch_editor`,
+  `run_tests` and `editor_status` (`src/tools.rs`). Files outside the project folder are refused, also through links.
+  `restart_editor` can save unsaved assets but never discards them: that is a person's decision.
+
+## Desktop app
+
+`desktop/` is a Tauri 2 window. Its page is plain HTML and JavaScript in `desktop/ui`, with no build step.
+
+```
+cargo build --release --workspace             kismet-desktop.exe, with kismet.exe beside it
+node --test desktop/test/model.test.mjs       what the window shows, without a window
+node desktop/test/window_test.mjs target\release\kismet-desktop.exe <host .uproject> <new folder>
+```
+
+The last one drives the real window against a real editor and `tests/fake_model.py`. Screenshots: [docs/screens](docs/screens).
 
 ## Agent host
 
@@ -45,7 +78,8 @@ The test needs no key and no network: `tests/fake_model.py` stands in for the pr
 
 ## Development
 
-`cargo test` needs no Unreal Engine. The diagnostic fixtures in `tests/fixtures` are real UBT output
+`cargo test` needs no Unreal Engine. `tests/run_test.py` runs `kismet run` against a real project and editor, with the fake
+model: restart, compile error, killed editor, killed app and resume, and cancel. The diagnostic fixtures in `tests/fixtures` are real UBT output
 with the user name replaced. For editors used in development pass `--config-dir`, so they stay out of `~/.kismet`.
 
 Measurements and design consequences: [docs/spikes.md](docs/spikes.md).

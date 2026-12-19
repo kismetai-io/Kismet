@@ -12,6 +12,7 @@ const MAX_MATCHES: usize = 200;
 /// Build output, caches and version control: never searched and never written.
 const SKIPPED: [&str; 8] = ["Binaries", "Intermediate", "Saved", "DerivedDataCache", ".git", ".vs", ".svn", "node_modules"];
 
+#[derive(Clone)]
 pub struct Files {
     root: PathBuf,
 }

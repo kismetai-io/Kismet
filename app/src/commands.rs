@@ -20,6 +20,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(200);
+/// For a person to answer a message box of a starting editor.
+const ANSWER_TIME: Duration = Duration::from_secs(30);
 /// From the plugin's own shutdown to the end of the process. Normally 1 to 3 s.
 const EXIT_TIME: Duration = Duration::from_secs(60);
 /// No console of its own: nothing flashes up from the desktop app, and Ctrl+C in
@@ -309,6 +311,7 @@ impl Session {
         monitor::start(&self.project, None, editor_args)?;
 
         let mut next_report = Instant::now() + Duration::from_secs(20);
+        let mut asked: Option<Instant> = None;
         loop {
             let ready = self.try_ready()?;
             let record = self.store.read()?;
@@ -330,6 +333,14 @@ impl Session {
             let windows = || pid.map(open_windows).unwrap_or_default();
             if started.elapsed() > timeout {
                 bail!("the editor was not ready after {} s and is still starting{}", timeout.as_secs(), windows());
+            }
+            // Nothing goes on until someone answers it, and nobody may be there.
+            let boxes = pid.map(win::message_boxes).unwrap_or_default();
+            if boxes.is_empty() {
+                asked = None;
+            } else if asked.get_or_insert_with(Instant::now).elapsed() > ANSWER_TIME {
+                let hint = if boxes.iter().any(|b| b.starts_with("Missing ")) { ". Answer it, or close that editor and build the project" } else { "" };
+                bail!("the starting editor waits for an answer in its message box '{}'{hint}", boxes.join("', '"));
             }
             if Instant::now() >= next_report {
                 self.out.note(&format!("still waiting for the editor{}", windows()));

@@ -217,13 +217,16 @@ fn run_agent(project: &Project, store: &Store, options: &RunOptions, json: bool)
     if json {
         let line = json!({
             "event": "result", "command": "run", "ok": ok, "session": end.session,
-            "outcome": end.outcome, "text": end.text, "error": end.error,
+            "outcome": end.outcome, "text": end.text, "error": end.error, "unsaved": end.unsaved,
         });
         println!("{line}");
     } else {
         println!("\n{} (session {})", end.outcome, end.session);
         if let Some(error) = &end.error {
             eprintln!("error: {error}");
+        }
+        if !end.unsaved.is_empty() {
+            println!("changed and not saved: {}", end.unsaved.join(", "));
         }
     }
     if !ok {
