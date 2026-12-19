@@ -25,7 +25,16 @@ pub fn start(project: &Project, adopt: Option<ProcessId>, editor_args: &[String]
         args.push("--".into());
         args.extend_from_slice(editor_args);
     }
-    win::spawn_detached(&std::env::current_exe()?, &args).context("cannot start the background monitor")
+    win::spawn_detached(&kismet_exe()?, &args, project.dir()).context("cannot start the background monitor")
+}
+
+/// kismet.exe: this program, or the one beside the desktop app.
+fn kismet_exe() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?.with_file_name("kismet.exe");
+    if !exe.is_file() {
+        bail!("{} is missing", exe.display());
+    }
+    Ok(exe)
 }
 
 /// The body of `kismet monitor`.
@@ -130,7 +139,7 @@ fn end_children(job: &Job, event: Option<Event>) {
         let members = job.members();
         let (reporting, others): (Vec<u32>, Vec<u32>) = members.iter().partition(|pid| reporters.contains(pid));
         if crashed {
-            others.iter().for_each(|pid| win::kill(*pid));
+            others.iter().for_each(|pid| win::kill(*pid, 1));
         }
         let done = if crashed { reporting.is_empty() } else { members.is_empty() };
         if done || Instant::now() >= deadline {

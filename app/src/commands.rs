@@ -1,10 +1,11 @@
 //! The commands a user runs.
 
+use crate::cancel::Cancel;
 use crate::diagnostics::{self, Severity};
 use crate::editor::{self, Lock, Reply};
 use crate::machine::{Event, State};
 use crate::monitor;
-use crate::output::Output;
+use crate::output::{Output, Sink};
 use crate::project::{find_toolchain, Project};
 use crate::store::{now, this_process, Record, Store};
 use crate::win::{self, Job, Process, ProcessId};
@@ -12,11 +13,18 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(200);
+/// From the plugin's own shutdown to the end of the process. Normally 1 to 3 s.
+const EXIT_TIME: Duration = Duration::from_secs(60);
+/// No console of its own: nothing flashes up from the desktop app, and Ctrl+C in
+/// a terminal reaches kismet, which then ends the process in order.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Unsaved {
@@ -39,55 +47,56 @@ pub struct Session {
     pub project: Project,
     pub store: Store,
     pub out: Output,
+    pub cancel: Cancel,
 }
 
 impl Session {
+    /// A session for one command, with the record brought up to date.
+    pub fn open(project: &Project, sink: Sink, cancel: Cancel) -> Result<Session> {
+        let store = Store::new(project)?;
+        monitor::reconcile(project, &store)?;
+        Ok(Session { out: Output::new(sink, &store), project: project.clone(), store, cancel })
+    }
+
     // ── attach ──────────────────────────────────────────────────────────────
 
     pub fn attach(&mut self) -> Result<()> {
-        let mut missing: Vec<String> = Vec::new();
-        self.out.note(&format!("project    {}", self.project.uproject.display()));
-
+        let mut missing = 0;
+        let mut check = |name: &str, found: Result<String, String>| {
+            missing += found.is_err() as usize;
+            self.out.check(name, found.is_ok(), &found.unwrap_or_else(|missing| missing));
+        };
+        check("project", Ok(self.project.uproject.display().to_string()));
         match self.project.engine_dir() {
             Ok(dir) => {
-                self.out.note(&format!("engine     {} ({})", self.project.engine_association, dir.display()));
+                check("engine", Ok(format!("{} ({})", self.project.engine_association, dir.display())));
                 let tools = find_toolchain(&dir);
-                match &tools.msvc {
-                    Some(v) if tools.msvc_is_usable() => self.out.note(&format!("msvc       {v}")),
-                    Some(v) => missing.push(format!(
+                check("msvc", match &tools.msvc {
+                    Some(v) if tools.msvc_is_usable() => Ok(v.clone()),
+                    Some(v) => Err(format!(
                         "a newer MSVC: {v} is installed and this engine needs {}",
                         tools.minimum.clone().unwrap_or_default()
                     )),
-                    None => missing.push(
-                        "the MSVC x64 toolchain (Visual Studio or Build Tools with \"Desktop development with C++\")".into(),
-                    ),
-                }
-                match &tools.windows_sdk {
-                    Some(v) => self.out.note(&format!("windows    SDK {v}")),
-                    None => missing.push("a Windows 10 or 11 SDK".into()),
-                }
-                match self.project.plugin(&dir) {
-                    Some(p) => self.out.note(&format!("plugin     KismetAI {} ({})", p.version, p.descriptor.display())),
-                    None => missing.push("the KismetAI plugin (project Plugins folder or engine Marketplace folder)".into()),
-                }
+                    None => Err("the MSVC x64 toolchain (Visual Studio or Build Tools with \"Desktop development with C++\")".into()),
+                });
+                check("windows", tools.windows_sdk.map(|v| format!("SDK {v}")).ok_or("a Windows 10 or 11 SDK".into()));
+                check("plugin", match self.project.plugin(&dir) {
+                    Some(p) => Ok(format!("KismetAI {} ({})", p.version, p.descriptor.display())),
+                    None => Err("the KismetAI plugin (project Plugins folder or engine Marketplace folder)".into()),
+                });
             }
-            Err(error) => missing.push(format!("{error:#}")),
+            Err(error) => check("engine", Err(format!("{error:#}"))),
         }
-        match self.project.editor_target() {
-            Some(target) => self.out.note(&format!("target     {target}")),
-            None => missing.push("an Editor target (Source/*Editor.Target.cs). Is this a C++ project?".into()),
-        }
+        let target = self.project.editor_target();
+        check("target", target.ok_or("an Editor target (Source/*Editor.Target.cs). Is this a C++ project?".into()));
 
         self.adopt()?;
+        if missing > 0 {
+            bail!("{missing} thing(s) missing");
+        }
         let state = self.store.read()?.state;
-        if missing.is_empty() {
-            self.out.result("attach", &format!("attached, editor {state}"), json!({ "state": state }));
-            return Ok(());
-        }
-        for item in &missing {
-            self.out.note(&format!("missing    {item}"));
-        }
-        bail!("{} thing(s) missing", missing.len());
+        self.out.result("attach", &format!("attached, editor {state}"), json!({ "state": state }));
+        Ok(())
     }
 
     /// Takes over an editor that is already running for this project.
@@ -125,14 +134,16 @@ impl Session {
         self.try_ready()?;
         self.out.transitions();
         self.print_status()?;
-        while watch {
+        if !watch {
+            return Ok(());
+        }
+        loop {
             std::thread::sleep(POLL);
             monitor::reconcile(&self.project, &self.store)?;
             self.try_ready()?;
             self.out.transitions();
             std::io::stdout().flush()?;
         }
-        Ok(())
     }
 
     fn print_status(&mut self) -> Result<()> {
@@ -217,7 +228,7 @@ impl Session {
         let reason = match &result {
             Ok(0) => "the build succeeded".to_string(),
             Ok(code) => format!("the build failed, exit code {code}"),
-            Err(error) => format!("the build could not run: {error:#}"),
+            Err(error) => format!("the build did not finish: {error:#}"),
         };
         self.store.apply(Event::BuildEnded, &reason, |r| r.builder = None)?;
         self.out.transitions();
@@ -233,7 +244,7 @@ impl Session {
 
     fn run_ubt(&self, engine: &Path, target: &str) -> Result<i32> {
         // A build must not outlive the command that started it.
-        let job = Job::new(true)?;
+        let job = Arc::new(Job::new(true)?);
         let mut child = Command::new(engine.join(r"Engine\Build\BatchFiles\Build.bat"))
             .args([target, "Win64", "Development"])
             .arg(format!("-Project={}", self.project.uproject.display()))
@@ -241,11 +252,13 @@ impl Session {
             // English messages. It also avoids C1510 where the compiler's own
             // language pack is not installed.
             .env("VSLANG", "1033")
+            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
         job.add_child(&child)?;
+        let _stop = self.cancel.end_job(&job);
 
         let mut log = File::create(self.build_log())?;
         let mut lines = Vec::new();
@@ -262,6 +275,9 @@ impl Session {
             raw.clear();
         }
         let code = child.wait()?.code().unwrap_or(-1);
+        if self.cancel.is_set() {
+            bail!("it was stopped");
+        }
 
         let found = diagnostics::parse(lines.iter().map(String::as_str));
         found.iter().for_each(|d| self.out.diagnostic(d));
@@ -304,6 +320,9 @@ impl Session {
                 let log = record.crash_log.map(|l| format!(". Log: {}", l.display())).unwrap_or_default();
                 bail!("the editor ended before it was ready{log}");
             }
+            if self.cancel.is_set() {
+                bail!("stopped waiting for the editor, which is still starting");
+            }
             let pid = record.editor.map(|e| e.pid);
             if pid.is_none() && started.elapsed() > Duration::from_secs(30) {
                 bail!("the background monitor did not start the editor. See {}", self.store.dir.join("monitor-error.log").display());
@@ -321,7 +340,7 @@ impl Session {
     }
 
     /// True when the editor is Ready, moving it there if its health route says so.
-    fn try_ready(&mut self) -> Result<bool> {
+    pub fn try_ready(&mut self) -> Result<bool> {
         let record = self.store.read()?;
         let (State::Launching, Some(id)) = (record.state, record.editor) else {
             return Ok(record.state == State::Ready);
@@ -361,7 +380,27 @@ impl Session {
             return Err(error);
         }
         // The reply means "accepted". The editor holds its DLLs until it exits.
-        if !editor.wait(Some(Duration::from_secs(180))) {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let mut plugin_gone: Option<Instant> = None;
+        while !editor.wait(Some(POLL)) {
+            // The plugin deletes its lockfile when the engine unloads it, long after
+            // the packages were saved or discarded. An engine module can hang after
+            // that: Live Coding does when its console could not start.
+            if editor::read_lock(&self.project).is_some_and(|l| l.pid == id.pid) {
+                plugin_gone = None;
+            } else if plugin_gone.get_or_insert_with(Instant::now).elapsed() > EXIT_TIME {
+                let seconds = EXIT_TIME.as_secs();
+                self.out.note(&format!("the editor had shut down but its process hung for {seconds} s, so it was ended"));
+                win::kill(id.pid, 0);
+                editor.wait(Some(Duration::from_secs(10)));
+                break;
+            }
+            if self.cancel.is_set() {
+                bail!("stopped waiting for the editor, which is still quitting");
+            }
+            if Instant::now() < deadline {
+                continue;
+            }
             bail!("the editor accepted the quit and is still running after 180 s{}", open_windows(id.pid));
         }
         self.wait_for_exit_record(id)?;
@@ -457,7 +496,7 @@ impl Session {
 
         let started = Instant::now();
         self.out.progress(&format!("running {filter} in a headless editor"));
-        let job = Job::new(true)?;
+        let job = Arc::new(Job::new(true)?);
         let mut child = Command::new(&exe)
             .arg(&self.project.uproject)
             .arg(format!("-ExecCmds=Automation RunTests {filter}"))
@@ -466,13 +505,18 @@ impl Session {
             .arg(format!("-abslog={}", log.display()))
             .env("KISMET_CONFIG_DIR", &config)
             .env("KISMETAI_PORT", port.to_string())
+            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .with_context(|| format!("cannot start {}", exe.display()))?;
         job.add_child(&child)?;
+        let _stop = self.cancel.end_job(&job);
         let code = child.wait()?.code().unwrap_or(-1);
+        if self.cancel.is_set() {
+            bail!("the tests were stopped");
+        }
 
         let text = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).into_owned();
         let results = parse_tests(&text);

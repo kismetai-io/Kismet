@@ -1,14 +1,17 @@
 //! The Win32 calls the supervisor needs, behind safe functions.
 
+use crate::cancel::Cancel;
 use anyhow::{bail, Result};
 use std::ffi::{c_void, OsStr};
 use std::io::Error;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 use std::time::Duration;
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Registry::*;
@@ -24,9 +27,20 @@ fn from_wide(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..end])
 }
 
+/// # Safety
+/// `text` is null or ends with a zero.
+pub unsafe fn from_wide_ptr(text: *const u16) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    let length = (0..).take_while(|i| *text.add(*i) != 0).count();
+    from_wide(std::slice::from_raw_parts(text, length))
+}
+
 pub struct Handle(HANDLE);
 // Process, job and mutex handles may be used from any thread.
 unsafe impl Send for Handle {}
+unsafe impl Sync for Handle {}
 impl Drop for Handle {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
@@ -51,7 +65,7 @@ pub struct Process {
 fn created(handle: HANDLE) -> Option<u64> {
     let (mut c, mut e, mut k, mut u) = unsafe { std::mem::zeroed::<(FILETIME, FILETIME, FILETIME, FILETIME)>() };
     let ok = unsafe { GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u) };
-    (ok != 0).then(|| (c.dwHighDateTime as u64) << 32 | c.dwLowDateTime as u64)
+    (ok != 0).then_some((c.dwHighDateTime as u64) << 32 | c.dwLowDateTime as u64)
 }
 
 impl Process {
@@ -215,13 +229,14 @@ fn create(program: &Path, args: &[String], cwd: Option<&Path>, flags: u32) -> st
 }
 
 /// Starts a process that outlives this one, its console and, when Windows
-/// allows it, the job the caller's terminal put it in.
-pub fn spawn_detached(program: &Path, args: &[String]) -> Result<Process> {
+/// allows it, the job the caller's terminal put it in. A folder cannot be deleted
+/// while it is the current one of a process, hence `cwd`.
+pub fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Process> {
     let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-    match create(program, args, None, flags | CREATE_BREAKAWAY_FROM_JOB) {
+    match create(program, args, Some(cwd), flags | CREATE_BREAKAWAY_FROM_JOB) {
         Ok((process, _)) => Ok(process),
         // The surrounding job forbids breaking away.
-        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => Ok(create(program, args, None, flags)?.0),
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => Ok(create(program, args, Some(cwd), flags)?.0),
         Err(e) => Err(e.into()),
     }
 }
@@ -303,14 +318,32 @@ impl Job {
     }
 }
 
+// ── console ─────────────────────────────────────────────────────────────────
+
+static STOP: OnceLock<Cancel> = OnceLock::new();
+
+/// Ctrl+C or Ctrl+Break sets `cancel`. A second one ends this process.
+pub fn on_console_stop(cancel: &Cancel) {
+    unsafe extern "system" fn handle(kind: u32) -> BOOL {
+        let Some(cancel) = STOP.get().filter(|_| kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT) else { return 0 };
+        let first = !cancel.is_set();
+        cancel.set();
+        first as BOOL
+    }
+    if STOP.set(cancel.clone()).is_ok() {
+        unsafe { SetConsoleCtrlHandler(Some(handle), 1) };
+    }
+}
+
 // ── named mutexes ───────────────────────────────────────────────────────────
 
-/// Ends one process. Only for members of a job this supervisor created.
-pub fn kill(pid: u32) {
+/// Ends one process. Only for members of a job this supervisor created, and for
+/// an editor that hangs after an accepted quit.
+pub fn kill(pid: u32, exit_code: u32) {
     unsafe {
         let raw = OpenProcess(PROCESS_TERMINATE, 0, pid);
         if !raw.is_null() {
-            TerminateProcess(raw, 1);
+            TerminateProcess(raw, exit_code);
             CloseHandle(raw);
         }
     }

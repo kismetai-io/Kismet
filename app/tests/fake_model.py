@@ -12,6 +12,8 @@ assistant message, so the script position comes from the history the client send
   "expect": "regex"                  on any step: the newest tool result must match, or the answer
                                      is "SCRIPT FAILED ..." and the run ends there
   "absent": "regex"                  the same, but it must not match
+  "say": "..."                       text before the tool call
+  "wait": 5                          seconds before the answer starts
 
 "$1" in a text is the first group of the step's "expect". Without a script the answer is "No script."
 
@@ -112,6 +114,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(529, "overloaded_error", "Overloaded")
         if mode == "ratelimit-once" and count == 1:
             return self.error(429, "rate_limit_error", "Rate limited", retry_after="6")
+        time.sleep(step.get("wait", 0))
         try:
             self.stream(body, step, position, drop=mode == "drop-once" and count == 1)
         except (ConnectionError, OSError):
@@ -126,12 +129,18 @@ class Handler(BaseHTTPRequestHandler):
         usage = {"input_tokens": 100, "output_tokens": 1}
         self.event("message_start", message={"id": "msg_fake", "type": "message", "role": "assistant",
                    "model": body.get("model"), "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage})
+        block = 0
         if "tool" in step:
-            self.event("content_block_start", index=0, content_block={
+            if "say" in step:
+                self.event("content_block_start", index=0, content_block={"type": "text", "text": ""})
+                self.event("content_block_delta", index=0, delta={"type": "text_delta", "text": step["say"]})
+                self.event("content_block_stop", index=0)
+                block = 1
+            self.event("content_block_start", index=block, content_block={
                 "type": "tool_use", "id": f"toolu_fake_{time.time_ns()}", "name": step["tool"], "input": {}})
             raw = json.dumps(step.get("input", {}))
             for at in range(0, len(raw), 64):
-                self.event("content_block_delta", index=0, delta={"type": "input_json_delta", "partial_json": raw[at:at + 64]})
+                self.event("content_block_delta", index=block, delta={"type": "input_json_delta", "partial_json": raw[at:at + 64]})
         else:
             words = [f"word{i} " for i in range(step["slow"])] if "slow" in step else re.findall(r"\S+\s*", step["text"])
             self.event("content_block_start", index=0, content_block={"type": "text", "text": ""})
@@ -142,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.event("content_block_delta", index=0, delta={"type": "text_delta", "text": word})
                 time.sleep(0.02 if "slow" in step else 0.005)
-        self.event("content_block_stop", index=0)
+        self.event("content_block_stop", index=block)
         self.event("message_delta", delta={"stop_reason": "tool_use" if "tool" in step else "end_turn", "stop_sequence": None},
                    usage={"output_tokens": 50})
         self.event("message_stop")

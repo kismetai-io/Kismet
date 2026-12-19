@@ -1,25 +1,21 @@
 //! kismet: runs an Unreal Editor from outside it.
 
-mod commands;
-mod diagnostics;
-mod editor;
-mod machine;
-mod monitor;
-mod output;
-mod project;
-mod store;
-mod win;
-
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
-use commands::{round, Session, Unsaved};
-use output::Output;
-use project::{absolute, read_json, Project};
-use serde_json::json;
+use kismet_core::cancel::Cancel;
+use kismet_core::commands::{round, Session, Unsaved};
+use kismet_core::home::{Attachment, Settings};
+use kismet_core::output::{Output, Sink};
+use kismet_core::project::{absolute, Project};
+use kismet_core::store::Store;
+use kismet_core::tools::Observer;
+use kismet_core::{home, monitor, run as agent, secrets, win};
+use serde_json::{json, Value};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
-use store::Store;
 
 #[derive(Parser)]
 #[command(name = "kismet", version, about = "Builds, starts, patches and stops an Unreal Editor from outside it")]
@@ -52,6 +48,30 @@ struct UnsavedOptions {
     /// Lose unsaved changes
     #[arg(long)]
     discard: bool,
+}
+
+#[derive(Args)]
+struct RunOptions {
+    /// What to do. With --resume it may be left out
+    #[arg(required_unless_present = "resume")]
+    prompt: Option<String>,
+    /// Continue the latest run, or the session with this id
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "last", value_name = "SESSION")]
+    resume: Option<String>,
+    /// Look and propose, change nothing
+    #[arg(long)]
+    read_only: bool,
+    /// Provider id, such as anthropic. The key comes from KISMET_API_KEY or Windows Credential Manager
+    #[arg(long)]
+    provider: Option<String>,
+    #[arg(long)]
+    model: Option<String>,
+    /// Address of a compatible server
+    #[arg(long)]
+    base_url: Option<String>,
+    /// Arguments for the editors the agent starts, after --
+    #[arg(last = true)]
+    editor_args: Vec<String>,
 }
 
 impl UnsavedOptions {
@@ -99,6 +119,10 @@ enum Cmd {
         #[arg(default_value = "KismetAI")]
         filter: String,
     },
+    /// Run the AI agent on this project, with the editor open or closed
+    Run(RunOptions),
+    /// Delete the app's settings and the provider keys it stored. Projects and their sessions stay
+    Forget,
     #[command(hide = true)]
     Monitor {
         #[arg(long)]
@@ -108,16 +132,14 @@ enum Cmd {
     },
 }
 
-fn attachment_path() -> Result<PathBuf> {
-    let home = match std::env::var_os("KISMET_APP_HOME") {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("USERPROFILE").context("USERPROFILE is not set")?).join(".kismet-app"),
-    };
-    Ok(home.join("attached.json"))
-}
-
 fn run(cli: Cli) -> Result<()> {
-    let saved = attachment_path()?;
+    if let Cmd::Forget = &cli.command {
+        let keys = secrets::delete_all()?;
+        home::forget()?;
+        println!("{}", if cli.json { json!({ "event": "result", "command": "forget", "ok": true, "keys": keys }).to_string() }
+            else { format!("deleted the settings and {keys} stored key(s)") });
+        return Ok(());
+    }
     let (uproject, config_dir) = match &cli.command {
         Cmd::Attach { uproject, config_dir } => {
             if let Some(dir) = config_dir {
@@ -126,10 +148,10 @@ fn run(cli: Cli) -> Result<()> {
             (uproject.clone(), config_dir.as_deref().map(absolute).transpose()?)
         }
         _ => {
-            let json = read_json(&saved).ok();
-            let text = |field: &str| json.as_ref().and_then(|j| j[field].as_str()).map(PathBuf::from);
-            let project = cli.project.clone().or(text("project")).context("no project. Run kismet attach <uproject>")?;
-            (project, text("config_dir"))
+            let saved = Attachment::load();
+            let attached = saved.as_ref().map(|a| a.project.clone());
+            let project = cli.project.clone().or(attached).context("no project. Run kismet attach <uproject>")?;
+            (project, saved.and_then(|a| a.config_dir))
         }
     };
     if let Some(dir) = &config_dir {
@@ -143,8 +165,12 @@ fn run(cli: Cli) -> Result<()> {
         return monitor::run(&project, &store, *adopt, editor_args);
     }
     if let Cmd::Attach { .. } = &cli.command {
-        std::fs::create_dir_all(saved.parent().context("no home folder")?)?;
-        std::fs::write(&saved, json!({ "project": project.uproject, "config_dir": config_dir }).to_string())?;
+        Attachment { project: project.uproject.clone(), config_dir }.save()?;
+    }
+    // Its tools take the command lock one at a time, so a person can still quit
+    // or restart the editor during a run.
+    if let Cmd::Run(options) = &cli.command {
+        return run_agent(&project, &store, options, cli.json);
     }
 
     // Status only looks. Everything else may change the editor, one at a time.
@@ -155,11 +181,80 @@ fn run(cli: Cli) -> Result<()> {
             None => bail!("another kismet command is running for this project"),
         },
     };
-    let mut s = Session { out: Output::new(cli.json, &store), project, store };
+    let sink = if cli.json { Sink::Json } else { Sink::Text };
+    let mut s = Session { out: Output::new(sink, &store), project, store, cancel: Cancel::default() };
     let result = monitor::reconcile(&s.project, &s.store).and_then(|_| dispatch(&mut s, &cli.command));
     // Also after a failure: what happened up to it is part of the answer.
     s.out.transitions();
     result
+}
+
+fn run_agent(project: &Project, store: &Store, options: &RunOptions, json: bool) -> Result<()> {
+    let session = match options.resume.as_deref() {
+        Some("last") => Some(agent::last_session(store).context("there is no earlier run to resume")?),
+        other => other.map(String::from),
+    };
+    let mut settings = Settings::load();
+    for (given, setting) in [
+        (&options.provider, &mut settings.provider),
+        (&options.model, &mut settings.model),
+        (&options.base_url, &mut settings.base_url),
+    ] {
+        if let Some(value) = given {
+            *setting = value.clone();
+        }
+    }
+    if !options.editor_args.is_empty() {
+        settings.editor_args = options.editor_args.clone();
+    }
+    let prompt = options.prompt.clone().unwrap_or("Continue where you stopped.".into());
+    let request = agent::Request { prompt, session, read_only: options.read_only, settings };
+    let cancel = Cancel::default();
+    win::on_console_stop(&cancel);
+    let observe: Observer = if json { Arc::new(|event| println!("{event}")) } else { Arc::new(|event| print_event(&event)) };
+    let end = agent::run(project, &request, &cancel, observe)?;
+    let ok = end.outcome == "completed";
+    if json {
+        let line = json!({
+            "event": "result", "command": "run", "ok": ok, "session": end.session,
+            "outcome": end.outcome, "text": end.text, "error": end.error,
+        });
+        println!("{line}");
+    } else {
+        println!("\n{} (session {})", end.outcome, end.session);
+        if let Some(error) = &end.error {
+            eprintln!("error: {error}");
+        }
+    }
+    if !ok {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// A run as a person reads it.
+fn print_event(event: &Value) {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    match (event["event"].as_str().unwrap_or_default(), event["type"].as_str().unwrap_or_default()) {
+        ("agent", "text_delta") => print!("{}", text(&event["data"]["text"])),
+        ("agent", "attempt_end") => match event["data"]["status"].as_str() {
+            Some("completed") => println!(),
+            Some("aborted") => println!("\n[stopped]"),
+            _ => println!("\n[this answer broke off and does not count: {}]", text(&event["data"]["message"])),
+        },
+        ("tool_call", _) => {
+            let arguments: String = event["arguments"].to_string().chars().take(160).collect();
+            println!("> {} {arguments}", text(&event["name"]));
+        }
+        ("diagnostic", _) => println!(
+            "    {}({}): {} {}: {}",
+            text(&event["file"]), event["line"], text(&event["severity"]), text(&event["code"]), text(&event["message"])
+        ),
+        ("transition", _) => println!("    editor {} -> {}  ({})", text(&event["from"]), text(&event["to"]), text(&event["reason"])),
+        ("note" | "progress", _) => println!("    {}", text(&event["message"])),
+        _ => {}
+    }
+    let _ = std::io::stdout().flush();
 }
 
 fn dispatch(s: &mut Session, command: &Cmd) -> Result<()> {
@@ -194,7 +289,7 @@ fn dispatch(s: &mut Session, command: &Cmd) -> Result<()> {
             s.out.result("patch", &format!("{} in {t:.1} s", result.replace('_', " ")), fields);
         }
         Cmd::Test { filter } => s.test(filter)?,
-        Cmd::Monitor { .. } => unreachable!("handled before the session starts"),
+        Cmd::Run(_) | Cmd::Forget | Cmd::Monitor { .. } => unreachable!("handled before the session starts"),
     }
     Ok(())
 }

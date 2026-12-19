@@ -23,6 +23,18 @@ pub struct Diagnostic {
     pub message: String,
 }
 
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.line {
+            0 => write!(f, "{}", self.file)?,
+            line => write!(f, "{}({line})", self.file)?,
+        }
+        let severity = if self.severity == Severity::Error { "error" } else { "warning" };
+        let space = if self.code.is_empty() { "" } else { " " };
+        write!(f, ": {severity}{space}{}: {}", self.code, self.message)
+    }
+}
+
 /// Every distinct diagnostic, in order. UBT can print the same one twice.
 pub fn parse<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Diagnostic> {
     let mut seen = HashSet::new();

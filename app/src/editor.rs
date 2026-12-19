@@ -70,17 +70,32 @@ impl Lock {
     }
 
     fn request(&self, method: &str, route: &str, body: Option<Value>, timeout: Duration) -> Result<Reply> {
-        // Read every time: the plugin makes a new token on each launch.
-        let token = std::fs::read_to_string(self.config_dir.join("server_token"))
-            .with_context(|| format!("cannot read the server token in {}", self.config_dir.display()))?;
+        self.with_server_token(method, &format!("/api/v1/editor/{route}"), body, timeout)
+    }
+
+    fn with_server_token(&self, method: &str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Reply> {
+        let token = self.secret("server_token")?;
+        self.http(self.connect()?, method, path, &format!("X-Kismet-Token: {token}"), body, timeout)
+    }
+
+    /// Read every time: the plugin makes a new server token on each launch.
+    fn secret(&self, file: &str) -> Result<String> {
+        let path = self.config_dir.join(file);
+        let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        Ok(text.trim().to_string())
+    }
+
+    pub fn connect(&self) -> Result<TcpStream> {
+        Ok(TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_secs(2))?)
+    }
+
+    fn http(&self, mut stream: TcpStream, method: &str, path: &str, auth: &str, body: Option<Value>, timeout: Duration) -> Result<Reply> {
         let body = body.map(|b| b.to_string()).unwrap_or_default();
-        let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_secs(2))?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         write!(
             stream,
-            "{method} /api/v1/editor/{route} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Kismet-Token: {}\r\nContent-Type: application/json\r\nConnection: close\r\n",
-            token.trim()
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}\r\nContent-Type: application/json\r\nConnection: close\r\n"
         )?;
         // The plugin refuses a Content-Length on GET.
         if method != "GET" {
@@ -91,6 +106,43 @@ impl Lock {
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw)?;
         parse_response(&raw)
+    }
+
+    // ── agent tools ─────────────────────────────────────────────────────────
+
+    /// Lets MCP callers of this editor create and edit assets under /Game, which
+    /// is what the plugin's own panel may do. Returns the grant's id.
+    pub fn grant_edits(&self) -> Result<String> {
+        let grant = json!({
+            "entry_points": ["mcp"], "operations": ["edit", "create"], "scope": ["/Game"],
+            "label": "kismet app run", "expires_in_seconds": 12 * 3600,
+        });
+        let reply = self.with_server_token("POST", "/api/v1/authority/grants", Some(grant), Duration::from_secs(60))?;
+        match reply.data()["grant"]["id"].as_str() {
+            Some(id) if reply.ok() => Ok(id.to_string()),
+            _ => bail!("the editor refused the grant: {}", reply.message()),
+        }
+    }
+
+    pub fn revoke(&self, grant: &str, timeout: Duration) -> Result<()> {
+        self.with_server_token("POST", "/api/v1/authority/revoke", Some(json!({ "grant_id": grant })), timeout).map(|_| ())
+    }
+
+    /// Runs one plugin tool over MCP: (text, failed).
+    pub fn call_tool(&self, stream: TcpStream, name: &str, arguments: &Value) -> Result<(String, bool)> {
+        if !self.config_dir.join("mcp_token").is_file() {
+            // The plugin makes the token when the first request arrives.
+            let _ = self.http(self.connect()?, "POST", "/mcp", "Authorization: none", Some(json!({})), Duration::from_secs(60));
+        }
+        let auth = format!("Authorization: Bearer {}", self.secret("mcp_token")?);
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+        let reply = self.http(stream, "POST", "/mcp", &auth, Some(call), Duration::from_secs(1800))?;
+        if let Some(error) = reply.body["error"].as_object() {
+            return Ok((error.get("message").and_then(Value::as_str).unwrap_or("refused").to_string(), true));
+        }
+        let result = &reply.body["result"];
+        let text = result["content"][0]["text"].as_str().with_context(|| format!("no tool result in the answer (HTTP {})", reply.status))?;
+        Ok((text.to_string(), result["isError"].as_bool().unwrap_or(false)))
     }
 }
 

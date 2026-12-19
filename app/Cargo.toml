@@ -6,6 +6,10 @@ description = "Headless supervisor for Unreal Editor projects"
 license = "Apache-2.0"
 publish = false
 
+[lib]
+name = "kismet_core"
+path = "src/lib.rs"
+
 [[bin]]
 name = "kismet"
 path = "src/main.rs"
@@ -13,13 +17,16 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-sys = { version = "0.59", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Registry",
