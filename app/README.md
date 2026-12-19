@@ -63,6 +63,28 @@ node desktop/test/window_test.mjs target\release\kismet-desktop.exe <host .uproj
 
 The last one drives the real window against a real editor and `tests/fake_model.py`. Screenshots: [docs/screens](docs/screens).
 
+## Installer
+
+```
+powershell -ExecutionPolicy Bypass -File desktop\installer.ps1      target\release\bundle\nsis\Kismet_<version>_x64-setup.exe
+```
+
+It needs the agent host built in Shipping first (below), Node for the Tauri CLI, and the Visual C++ tools. The installer is
+for one user, needs no administrator rights, is not signed, and does not update itself. It holds the desktop app, `kismet.exe`, the agent
+host and the Visual C++ runtime. WebView2 is downloaded only when Windows does not have it. `/S` installs without questions.
+
+Uninstalling closes the app and the monitor (`kismet.exe`) but not the editor. It leaves:
+
+| Left behind | Removed by "Delete the application data" (`/DELETEAPPDATA` with `/S`) |
+|---|---|
+| `%USERPROFILE%\.kismet-app`: the attached project and the settings | yes |
+| Provider keys in Windows Credential Manager, `KismetApp/<provider>` | yes |
+| `%LOCALAPPDATA%\dev.kismet.desktop`: the window's browser data | yes |
+| `HKCU\Software\kismet`: the install folder and language | yes |
+| `<Project>\Saved\KismetAI`: sessions, state and logs | no, it belongs to the project |
+
+`kismet forget` does the first two without uninstalling.
+
 ## Agent host
 
 `agent-host/` is an Unreal Program that runs the plugin's agent loop without an editor. The app starts it

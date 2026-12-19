@@ -124,10 +124,10 @@ def expect(condition, what):
 
 
 def leftovers():
-    """Files the engine keeps for this program, wherever it runs from."""
+    """Files and folders the engine keeps for this program, wherever it runs from."""
     roots = [Path(os.environ["LOCALAPPDATA"]) / "KismetAgentHost", work / "bin", project.parent / "Saved" / "Config",
              in_place.parents[2] / "Saved"]
-    return {str(p) for root in roots for p in root.rglob("*")}
+    return {str(p) for root in roots if root.exists() for p in (root, *root.rglob("*"))}
 
 
 before = leftovers()

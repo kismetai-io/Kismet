@@ -295,6 +295,22 @@ namespace
 		bool bReady = false;
 		bool bRunning = false;
 	};
+
+	/** Every engine process writes itself a crash reporter config folder, named after a new id, and only an
+	 *  editor removes old ones. This program has no crash reporter, and writes no log files. */
+	void RemoveEngineFolders()
+	{
+		IFileManager& Files = IFileManager::Get();
+		FString Folder = FPaths::GetPath(FGenericCrashContext::GetCrashConfigFilePath());
+		Files.DeleteDirectory(*Folder, false, /*Tree=*/true);
+		Files.DeleteDirectory(*FPaths::ProjectLogDir(), false, /*Tree=*/false);
+		// Then CrashReportClient, Config, Saved and the program's own folder, as long as they are empty.
+		for (int32 Level = 0; Level < 4; ++Level)
+		{
+			Folder = FPaths::GetPath(Folder);
+			if (!Files.DeleteDirectory(*Folder, false, /*Tree=*/false)) { break; }
+		}
+	}
 }
 
 INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
@@ -302,9 +318,7 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 	_setmode(_fileno(stdin), _O_BINARY);
 	TakeStdout();
 	GEngineLoop.PreInit(ArgC, ArgV);
-	// Every engine process writes itself a crash reporter config folder, named after a new id, and only an
-	// editor removes old ones. This program has no crash reporter.
-	IFileManager::Get().DeleteDirectory(*FPaths::GetPath(FGenericCrashContext::GetCrashConfigFilePath()), false, true);
+	RemoveEngineFolders();
 
 	TQueue<FString, EQueueMode::Spsc> Lines;
 	std::atomic<bool> bClosed{ false };
@@ -338,6 +352,7 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 	Host.Stop();
 	RequestEngineExit(TEXT("The app closed the connection"));
 	FEngineLoop::AppPreExit();
+	RemoveEngineFolders();
 	FEngineLoop::AppExit();
 	// Not a return: the reader thread may still be blocked in the C runtime, and its teardown would wait.
 	TerminateProcess(GetCurrentProcess(), 0);

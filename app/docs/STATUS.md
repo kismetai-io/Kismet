@@ -9,7 +9,18 @@ Branch `app-mvp`, from `runtime-host-program` rebased on `main` (0.10.6). Nothin
 | 2. Tools | Done and verified |
 | 3. Headless run | Done and verified |
 | 4. Desktop UI | Done and verified |
-| 5. Installer | In progress |
+| 5. Installer | Done and verified |
+
+## Done when
+
+| Condition | True? | Evidence, all from the final code |
+|---|---|---|
+| `kismet run` passes the restart case and the four failure cases | Yes | `tests/run_test.py`: all 8 cases and the key check in one pass |
+| The desktop app does the same run from its window, editor on `-warp` | Yes | `desktop/test/window_test.mjs`, with the **installed** app: 13 of 13 |
+| The installer installs, runs and uninstalls on this PC | Yes | See milestone 5 |
+| The plugin suite and the Rust tests pass | Yes | Plugin: 1,327 of 1,327. Rust: 43 of 43. UI logic: 13 of 13. Agent host: 11 of 11, also on the packaged files |
+
+Every model answer in these tests came from a scripted fake server. No real provider was called.
 
 ## Verified
 
@@ -61,6 +72,23 @@ The test found three faults, all fixed:
   It now stops after 30 s and names the box.
 - A run that left an asset unsaved ended with no reason given. `kismet run` and the window now name the assets.
 
+**5. Installer.** `desktop/installer.ps1` builds `Kismet_0.1.0_x64-setup.exe`, 7.3 MB, per user, unsigned, no auto-update. It was
+installed, used and uninstalled in silent mode (`/S`), from a normal user shell, with the registry and profile folders listed before and after:
+
+| Case | Result |
+|---|---|
+| Install | No administrator rights. Files in `%LOCALAPPDATA%\Kismet`, shortcuts on the desktop and in the Start menu, an entry in the list of apps. |
+| Use | The installed app passed the whole window test with its own `kismet.exe` and agent host. |
+| Uninstall while the app is open and an editor runs | Both programs are closed and all files are gone. The editor keeps running. |
+| Install again | The project and the running editor are found again. |
+| Install over the open app | The app is closed and updated. It stays closed until it is opened again. |
+| Uninstall with `/DELETEAPPDATA` | Nothing is left outside the project. |
+
+A plain uninstall leaves the attached project and settings (`%USERPROFILE%\.kismet-app`), provider keys in Credential Manager,
+the window's browser data (`%LOCALAPPDATA%\dev.kismet.desktop`), `HKCU\Software\kismet`, and `Saved/KismetAI` in projects.
+The first uninstall also left an empty folder that the engine makes for the agent host. The host now removes it itself.
+No user name or computer name is in the packaged programs. The agent host contains paths of the engine folder it was built from.
+
 ## Failed, and what was done
 
 - **Live Coding cannot start on this PC, and then the editor hangs when it quits.** The engine's `LiveCodingConsole.exe` crashes
@@ -76,6 +104,8 @@ The test found three faults, all fixed:
 - Closing the window during a run stops the run. The session can be resumed. This was tested with `kismet run`, not with the window.
 - The text of an answer that was stopped is not in the session file, so it is gone when the session is opened again.
 - "Save and go on" was not clicked by the test, only "Discard changes".
+- The installer's pages were not clicked through, only `/S` was used. It was not tried on a PC without WebView2, without the
+  Visual C++ runtime, or on Windows 10 or 11 (this PC runs Windows Server 2025). SmartScreen will warn, because it is unsigned.
 - `run_tests` as an agent tool has only its refusal tested. `kismet test`, which it calls, was tested in the spikes.
 - `retry-after` needs curl 7.83 or later. With an older one the runtime uses its own delay, as before.
 
@@ -101,3 +131,10 @@ The test found three faults, all fixed:
 12. **The window can be opened with a debugging port**, only when `KISMET_DESKTOP_DEBUG_PORT` is set. The window test needs it. A program
     that can set this variable already runs as the same user.
 13. **Milestones 2 and 3 share one commit.** They were tested together.
+14. **Check the license before this installer is published.** The agent host contains compiled Unreal Engine code. Whether it may be
+    given to people outside an Unreal project depends on Epic's license. That was not decided here.
+15. **The Visual C++ runtime files are shipped beside the programs**, so the installer needs no administrator rights. Windows Update
+    does not update these copies.
+16. **Installing and uninstalling end the editor monitor** (`kismet.exe`), because its file is in use. The editor is not touched, and the app
+    watches it again after the next start.
+17. **Uninstalling keeps the stored provider keys** unless the person chooses to delete the app's data. `kismet forget` deletes them too.

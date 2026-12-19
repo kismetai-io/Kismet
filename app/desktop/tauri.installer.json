@@ -1,0 +1,19 @@
+{
+  "bundle": {
+    "resources": {
+      "../target/installer-files/kismet.exe": "kismet.exe",
+      "../target/installer-files/KismetAgentHost.exe": "KismetAgentHost.exe",
+      "../target/installer-files/tbb12.dll": "tbb12.dll",
+      "../target/installer-files/tbbmalloc.dll": "tbbmalloc.dll",
+      "../target/installer-files/msvcp140.dll": "msvcp140.dll",
+      "../target/installer-files/vcruntime140.dll": "vcruntime140.dll",
+      "../target/installer-files/vcruntime140_1.dll": "vcruntime140_1.dll",
+      "../target/installer-files/LICENSE": "LICENSE"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      }
+    }
+  }
+}
