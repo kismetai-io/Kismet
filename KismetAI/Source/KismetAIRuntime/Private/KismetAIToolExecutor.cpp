@@ -278,6 +278,7 @@ FToolCallOutcome FKismetAIToolExecutor::Execute(const FToolCallContext& Context)
 	Invocation.ToolName = Context.ToolName;
 	Invocation.Mode = Mode;
 	Invocation.RequestBody = Context.RequestBody;
+	Invocation.Arguments = Context.Arguments;
 	Invocation.ObservedAssetRevisions = Context.ObservedAssetRevisions;
 	Invocation.bRequireReadRevision = Context.bRequireReadRevision;
 	Invocation.Caller = Context.Caller;

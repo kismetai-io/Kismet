@@ -148,6 +148,9 @@ struct KISMETAIRUNTIME_API FKismetAIToolInvocation
 
 	// The body the handler reads.
 	TSharedPtr<FJsonObject> RequestBody;
+	// The call as the model made it, for an invoker that passes it on to another
+	// process (MCP takes these, not a handler body).
+	TSharedPtr<FJsonObject> Arguments;
 
 	// Owned observations from this admitted agent run; empty for legacy external calls.
 	TMap<FString, FString> ObservedAssetRevisions;

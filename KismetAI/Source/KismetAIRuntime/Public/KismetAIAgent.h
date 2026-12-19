@@ -752,8 +752,10 @@ private:
 	TMap<FString, TSharedPtr<FJsonValue>> ExtendedToolsMap;   // Keyed by tool name, loaded on demand
 	TArray<TSharedPtr<FJsonValue>> ActiveToolsArray;          // Composed per API call (core + discovered)
 	TSet<FString> PersistentDiscoveredTools;                   // Survives compaction within a session
+	TMap<FString, bool> HostTools;                          // Name -> mutates (IKismetAIToolInvoker::GetHostTools)
 	bool bConfigLoaded = false;
 	void LoadConfigFiles();
+	FToolCallOutcome ExecuteHostTool(const FString& ToolName, const TSharedPtr<FJsonObject>& Arguments, bool bMutates);
 
 	// SetReadOnly, captured into the run inputs at admission (guarded by
 	// RunInputsMutex).

@@ -483,6 +483,24 @@ void FKismetAIAgent::LoadConfigFiles()
 		}
 	}
 
+	const FString HostInstructions = ToolInvoker.GetHostInstructions();
+	if (!HostInstructions.IsEmpty())
+	{
+		CachedSystemPrompt += TEXT("\n\n") + HostInstructions;
+	}
+	for (const FKismetAIHostTool& Tool : ToolInvoker.GetHostTools())
+	{
+		FString Name;
+		if (!Tool.Schema.IsValid() || !Tool.Schema->TryGetStringField(TEXT("name"), Name) || Name.IsEmpty()
+			|| FKismetAIToolRegistry::Find(Name) || HostTools.Contains(Name))
+		{
+			KISMETAI_LOG(LogKismetAIAgent, Warning, TEXT("Ignored host tool '%s': no name, or the name is taken"), *Name);
+			continue;
+		}
+		HostTools.Add(Name, Tool.bMutates);
+		CachedCoreToolsArray.Add(MakeShared<FJsonValueObject>(Tool.Schema));
+	}
+
 	bConfigLoaded = true;
 }
 
@@ -2812,6 +2830,11 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 		return HandleUpdateTodosTool(Arguments);
 	}
 
+	if (const bool* bMutates = HostTools.Find(ToolName))
+	{
+		return ExecuteHostTool(ToolName, Arguments, *bMutates);
+	}
+
 	// Marshal the model's arguments into the body the handler expects.
 	TSharedPtr<FJsonObject> RequestBody = MakeShared<FJsonObject>();
 
@@ -3369,6 +3392,41 @@ FToolCallOutcome FKismetAIAgent::ExecuteTool(const FString& ToolName, const TSha
 	{
 		ToolInvoker.EndMutation(MutationContext.GetValue());
 	}
+	return Outcome;
+}
+
+FToolCallOutcome FKismetAIAgent::ExecuteHostTool(const FString& ToolName, const TSharedPtr<FJsonObject>& Arguments, bool bMutates)
+{
+	FToolCallOutcome Outcome;
+	if (RunToken.IsCancelled())
+	{
+		Outcome.Typed = FKismetAIToolExecutor::CancelledBeforeStartResult(ToolName);
+		Outcome.Typed.bHandlerNotStarted = true;
+		Outcome.ResultForModel = FKismetAIToolExecutor::CancelledBeforeStartModelString(ToolName);
+		Outcome.bWasCancelled = true;
+		Outcome.bIsError = true;
+		return Outcome;
+	}
+	if (bMutates && IsReadOnly())
+	{
+		Outcome.Typed = FToolExecutionResult::NotStartedError(403, TEXT("READ_ONLY_RUN"), FString::Printf(
+			TEXT("'%s' modifies the project, and this run is read-only. Finish inspecting, then end the run with the changes you propose."), *ToolName));
+		Outcome.ResultForModel = Outcome.Typed.ToModelString();
+		Outcome.bWasDenied = true;
+		Outcome.bIsError = true;
+		return Outcome;
+	}
+	const double StartSec = FPlatformTime::Seconds();
+	const FKismetAICancellationToken CallToken = RunToken.CreateChild();
+	const FKismetAIInvokeResult Invoked = ToolInvoker.InvokeHostTool(ToolName, Arguments, CallToken);
+	Outcome.Typed = Invoked.Typed.IsSet() ? Invoked.Typed.GetValue()
+		: IsToolResultError(Invoked.ModelString) ? FToolExecutionResult::Error(500, TEXT("UNTYPED_ERROR"), Invoked.ModelString)
+		: FToolExecutionResult::Success();
+	Outcome.bIsError = !Outcome.Typed.bSuccess || !Outcome.Typed.bOperationsSucceeded;
+	Outcome.bWasCancelled = Invoked.bStoppedBeforeStart;
+	Outcome.bCancelRequestedWhileRunning = !Outcome.bWasCancelled && Invoked.bCancelRequestedWhileRunning;
+	Outcome.ResultForModel = FKismetAIToolExecutor::TruncateResult(Invoked.ModelString, Config.MaxToolResultChars, Outcome.bWasTruncated);
+	Outcome.DurationMs = static_cast<int32>((FPlatformTime::Seconds() - StartSec) * 1000.0);
 	return Outcome;
 }
 
@@ -5011,11 +5069,15 @@ FString FKismetAIAgent::RunTask(const FString& UserMessage, FOnAgentStep StepCal
 			// reads are cached against the state their result actually observed.
 			const bool bRevisionRefused = CallOutcome.Typed.ErrorCode == TEXT("ASSET_REVISION_CONFLICT")
 				|| CallOutcome.Typed.ErrorCode == TEXT("REVISION_REQUIRED");
-			LoopHealth.OnToolResult(ToolCall.Name, ArgsCanon, bShortCircuited, bToolErrored,
+			// An editor that was not running decided nothing about the call, so the
+			// same call after a restart is not a repeat of a failed one.
+			const bool bEditorWasDown = CallOutcome.Typed.bHandlerNotStarted && CallOutcome.Typed.ErrorCode == TEXT("EDITOR_NOT_READY");
+			LoopHealth.OnToolResult(ToolCall.Name, ArgsCanon, bShortCircuited || bEditorWasDown, bToolErrored,
 				bToolErrored ? ObservedState : FKismetAILoopHealth::ObservedStateKey(ToolCall.Name, ToolCall.Arguments, ObservedAssetRevisions),
 				// The code alone is not proof: only a handler that never started left nothing behind.
 				bRevisionRefused && CallOutcome.Typed.bHandlerNotStarted);
 			if (bRevisionRefused) LoopHealth.InvalidateReadObservations();
+			if (!bToolErrored && HostTools.FindRef(ToolCall.Name)) LoopHealth.OnHostMutation();
 
 			TSharedPtr<FJsonObject> MutationOutcomeJson;
 			if (!bShortCircuited && CallOutcome.Typed.Data.IsValid())

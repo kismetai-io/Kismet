@@ -21,6 +21,16 @@ struct FKismetAIMutationContext
 	TArray<FString> Targets;
 };
 
+// A tool the program hosting the agent adds to the registry's set: the desktop
+// app's file and build tools. The registry stays the list of editor tools.
+struct FKismetAIHostTool
+{
+	// {name, description, input_schema}, as in Config/tools_core.json.
+	TSharedPtr<FJsonObject> Schema;
+	// Refused in a read-only run. A successful call counts as progress.
+	bool bMutates = false;
+};
+
 // The agent's entire dependency on the editor, behind one method.
 //
 // Previously, FKismetAIAgent held an FKismetAIModule& and used it for exactly
@@ -62,6 +72,22 @@ public:
 	// Name of the handler a (tool, mode) pair resolves to, or empty when the tool
 	// is not dispatchable. Lets tests pin routing without invoking handlers.
 	virtual FString ResolveHandlerName(const FString& ToolName, const FString& Mode) const = 0;
+
+	// ── Host tools ─────────────────────────────────────────────────────
+	// Read once, when the agent loads its tools. A name the registry already has
+	// is ignored, so a host cannot replace an editor tool.
+	virtual TArray<FKismetAIHostTool> GetHostTools() const { return {}; }
+
+	// Appended to the system prompt.
+	virtual FString GetHostInstructions() const { return FString(); }
+
+	// Run one of GetHostTools. Synchronous; must return soon after CancelToken is
+	// cancelled. The arguments are the model's and are not validated.
+	virtual FKismetAIInvokeResult InvokeHostTool(const FString& ToolName, const TSharedPtr<FJsonObject>& Arguments,
+		const FKismetAICancellationToken& CancelToken)
+	{
+		return FKismetAIInvokeResult::FromTyped(FToolExecutionResult::NotStartedError(404, TEXT("UNKNOWN_TOOL"), TEXT("Unknown tool: ") + ToolName));
+	}
 
 	// ── Asset state (KismetAIMutationIntent.h) ─────────────────────────
 	// All three run the editor work on the game thread and block the caller. The

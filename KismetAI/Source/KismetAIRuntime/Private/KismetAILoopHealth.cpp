@@ -157,6 +157,15 @@ FString FKismetAILoopHealth::ObservedStateKey(const FString& ToolName, const TSh
 	return FString::Join(States, TEXT("\n"));
 }
 
+void FKismetAILoopHealth::OnHostMutation()
+{
+	bAnyMutation = true;
+	bTurnMutated = true;
+	SeenReadOnlyCallHashes.Reset();
+	SeenFailedMutationCallHashes.Reset();
+	SeenRevisionRefusedCallHashes.Reset();
+}
+
 void FKismetAILoopHealth::OnTurnEnd(int32 NumToolCalls)
 {
 	// A turn with no tool calls is not investigation; it does not extend the

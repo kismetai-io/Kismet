@@ -62,6 +62,10 @@ public:
 	// A revision conflict proves prior read answers are stale; allow an exact reread.
 	void InvalidateReadObservations() { SeenReadOnlyCallHashes.Reset(); }
 
+	// A host tool changed the project (a source edit, a build, an editor
+	// restart). It is progress, and no earlier result says what a call does now.
+	void OnHostMutation();
+
 	static FString ObservedStateKey(const FString& ToolName, const TSharedPtr<FJsonObject>& Args,
 		const TMap<FString, FString>& Revisions);
 
