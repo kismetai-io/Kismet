@@ -3,9 +3,12 @@
 Measured on 2026-12-18 and 19 with UE 5.8.4 (launcher install), MSVC 14.44, Windows 11,
 20 cores, 32 GB. Plugin: branch `app-lifecycle-routes`, from 0.10.5.
 
+The Program target in spike 1 was measured on 2026-12-19 on a second PC: UE 5.8.4 built from source,
+MSVC 14.44, Windows Server 2025, 16 cores, 32 GB, no GPU.
+
 | Spike | Answer |
 |---|---|
-| 1. Runtime hosting | Not as a Program target without a source engine. A Game target works: 102 MB Shipping. |
+| 1. Runtime hosting | Yes, as a Program target: one 10.9 MB exe, 0.19 s. Building it needs a source engine; running it does not. |
 | 2. Live Coding trigger | Yes, with success, "no changes" and compiler errors. |
 | 3. Readiness and quit | Yes, with no dialog. An engine dialog that is already open stops every route. |
 | 4. Restart cycle | Median 22.4 s: quit 3.8, build 6.0, launch to ready 12.4. |
@@ -21,41 +24,91 @@ test suite's scripted model client: no network, no key.
 
 **Result.**
 
-- **Program target: refused by UBT, for two separate reasons.**
-  - Default: `Targets with a unique build environment cannot be built with an installed engine.`
-  - With a shared environment forced:
-    `Program targets are not currently supported from this engine distribution.`
-  - Config cannot change the second one. `InstalledPlatformInfo.cs` reads a `Program` entry as `Game`.
-  - So a Program target needs a source engine. None is installed here, so its size was not measured.
-- **Game target: builds on the installed engine and runs the turn.**
-  `ok=1 answer='Scripted turn complete.' model_calls=1`, events `session_start, attempt_start,
-  token_stats, attempt_end, done`. The turn took 23 ms and the whole process 2.1 s.
-- The turn must run before the engine loads content (module phase `PostConfigInit`). Full engine
-  startup without cooked content asserts in `FBufferReaderBase::Serialize`.
+- **Program target: works, with the runtime module unchanged.** It prints `ok=1 config=1` and exits with
+  code 0 in Development and Shipping.
+- **Game target: works too**, on an installed engine. The turn must run before the engine loads content
+  (module phase `PostConfigInit`), because full startup without cooked content asserts in
+  `FBufferReaderBase::Serialize`.
 
-| Game target | exe | DLLs listed in the .target file |
+| | Program, Shipping | Program, Development | Game, Shipping | Game, Development |
+|---|---|---|---|---|
+| exe | 10.9 MB | 24.5 MB | 102 MB | 223 MB |
+| Engine DLLs to ship | none | 0.1 MB (`tbbmalloc.dll`) | 21 MB | 21 MB |
+| Start to exit, median of 10 | 0.19 s | 0.22 s | not measured | 2.1 s |
+| Clean build | 53 s | 62 s | not measured | not measured |
+| Build after touching one runtime file | 22 s | 18 s | not measured | not measured |
+
+The two targets ran on different PCs, so the sizes compare directly and the times only roughly. The
+first Program run after a build took 0.24 s (Shipping) and 0.46 s (Development).
+
+**Outside the engine.** The Shipping exe, copied alone to an empty folder outside the engine and the
+repo, passes and writes no files next to itself. The engine's path is compiled into it, so a second copy
+had that path overwritten to imitate a PC without the engine: it passes too. UBT lists `tbb12.dll`,
+`tbbmalloc.dll` and `dbghelp.dll` as dependencies, but the turn needs none of them. The exe does import
+the VC++ runtime, which was installed on this PC.
+
+Each run leaves a new folder with a `CrashReportClient.ini` under
+`%LOCALAPPDATA%\RuntimeHost\Saved\Config\CrashReportClient`. The app has to turn this off or clean it up.
+
+**Config files.** A Program target does not load the KismetAI plugin, so every `IPluginManager` lookup
+finds nothing. Without embedding, all 12 prompt, tool, model and provider files are missing and the turn
+still says `ok=1`, so the host now reports what it used:
+
+| | Models | Providers | System prompt | Tools sent |
+|---|---|---|---|---|
+| Not embedded | 0 | 0 | 0 characters | 0 |
+| Embedded | 89 | 28 | 55,473 characters | 13 |
+
+Embedding fixes all of them. From the source, it does not fix the plugin version, which comes from the `.uplugin`:
+telemetry, sign-in and API error reports send it empty, and the skill check uses its fallback `0.9.1`.
+The app has to supply it.
+
+**What had to be fixed.** Development compiled unmodified. The rest is in the spike project:
+
+| Problem | Fix |
+|---|---|
+| Shipping: `embed_config.py missing at ...\program\Scripts\embed_config.py` | `setup.ps1` links `Scripts` |
+| Development found no Config files | `setup.ps1` writes `.embed-config`, which UBT tracks |
+| `RequestEngineExit("done")` failed an engine check (the reason must be longer than 4 characters) and cost 0.8 s | A longer reason |
+| Shipping does not log | The host prints its result, and exits with 2 if Config is missing |
+
+**Linked modules.** Core, CoreUObject, KismetAIRuntime, HTTP, SSL, Sockets, NetCommon, EventLoop, Json,
+Projects, TraceLog, AutoRTFM, CorePreciseFP, BuildSettings and mimalloc, with OpenSSL and libcurl as
+libraries. No Engine, rendering, audio or Slate. `bBuildWithEditorOnlyData` is on by default for Program
+targets and brought in DerivedDataCache, Zen and the analytics modules; turning it off took Shipping from
+12.6 to 10.9 MB.
+
+The largest parts of the Shipping exe, from its link map (in memory, so the total is above the file size):
+
+| Part | MB | Can it go? |
 |---|---|---|
-| Development | 223 MB | 21 MB |
-| Shipping | 102 MB | 21 MB |
+| Core | 2.5 | No |
+| CoreUObject | 2.4 | Only if the runtime stops depending on it |
+| OpenSSL | 2.3 | No: the runtime and the engine's HTTP use it |
+| KismetAIRuntime | 1.5 | 0.65 MB of it is `ui.html`, the editor panel page, which a host does not need |
+| libcurl and nghttp2 | 0.7 | Only with the engine's HTTP, which sign-in and telemetry use |
+| Oodle | 0.6 | Not tried |
+| libpas | 0.6 | Not tried |
+| mimalloc | 0.5 | Not tried |
 
-Shipping does not log, so its evidence that the turn passed is exit code 0.
+The program project also builds and passes from a clean checkout by following its README, on an engine
+whose editor had already been built.
 
-The 21 MB are DirectX, Aftermath, audio and TBB. The exe imports several of them at load time, so
-they ship with it although the runtime uses none. It also needs the VC++ runtime.
+**Not tested.** A real model call (the runtime starts Windows' `curl.exe` for it), sign-in and telemetry
+(engine HTTP), a PC that never had the engine, and more than one turn in a process.
 
-**Consequence.** The runtime does not depend on the editor, and that is now proven by running it.
-Three ways to host the loop:
+**Consequence.** The ways to host the loop:
 
-1. **A source engine in the app's build pipeline only.** Gives a true Program target, without
-   Engine, rendering or audio. Users still need only the launcher engine. The size is unknown until
-   someone builds it.
-2. **The Game target.** Works today. The cost is about 100 MB and an engine that is stopped halfway
-   through startup, which Epic does not support as a way to run.
-3. **Port the loop to Rust.** Smallest result, and a second implementation of about 50 runtime
-   source files to keep in step with the plugin.
+1. **Program target.** Small, starts at once, and uses the plugin's own runtime source. The cost is a
+   source engine on the build machine: a GitHub account linked to Epic, and about a minute per clean
+   build. The full editor is not needed.
+2. **Game target.** Builds on a launcher engine. The cost is over 120 MB and an engine that is stopped
+   halfway through startup, which Epic does not support as a way to run.
+3. **Port the loop to Rust.** A second implementation of about 50 runtime source files to keep in step
+   with the plugin. At 10.9 MB there is little size left to win.
 
-Recommendation: 1, and 2 as the fallback that is known to work. Build the Program target on a source
-engine before deciding, because its size and startup time are the missing numbers.
+**Recommendation: the Program target.** Keep the Game target as the fallback for building without a
+source engine. Check Epic's license terms for shipping a program built from engine source before release.
 
 ## 2. Live Coding trigger
 
