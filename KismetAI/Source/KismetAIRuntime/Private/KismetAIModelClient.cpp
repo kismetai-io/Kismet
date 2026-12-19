@@ -492,7 +492,9 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 	// trailing line, so a read that lands mid-line is safe.
 	auto PumpStream = [&]()
 	{
-		TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*OutputPath));
+		// curl still has the file open for writing. Without AllowWrite, Windows refuses the open
+		// until curl exits, and the whole answer arrives in one burst.
+		TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*OutputPath, FILEREAD_AllowWrite));
 		if (!Reader) { return; }
 
 		const int64 Size = Reader->TotalSize();
