@@ -82,6 +82,11 @@ public:
 	// The pipe also carries stderr, so an error line may come first: only the last
 	// two tokens count. OutConnectSeconds is -1 when absent; OutResponseCode 0.
 	static void ParseWriteOut(const FString& StdOut, int32& OutResponseCode, double& OutConnectSeconds);
+	// The retry-after header as seconds, from the same output. -1 when the server
+	// sent none, sent a date, or curl is older than 7.83 and cannot print headers.
+	// Capped at MaxRetryAfterSeconds: a longer wait looks like a hang.
+	static constexpr double MaxRetryAfterSeconds = 120.0;
+	static double ParseRetryAfter(const FString& StdOut);
 	// An error response body as a JSON object. Google's OpenAI-compatible endpoint
 	// wraps it in an array ([{"error":{...}}]): the first object element is used.
 	// Null when the body is neither.

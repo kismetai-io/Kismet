@@ -244,6 +244,14 @@ bool FApiFailure_WriteOutAfterCurlError::RunTest(const FString& Parameters)
 	TestEqual(TEXT("no output: no status"), Code, 0);
 	TestEqual(TEXT("no output: connect unknown"), Connect, -1.0);
 
+	Parse(TEXT("retry-after=7; 429 0.084512"), Code, Connect);
+	TestEqual(TEXT("status after the header"), Code, 429);
+	TestEqual(TEXT("retry-after"), FKismetAICurlModelClient::ParseRetryAfter(TEXT("retry-after=7; 429 0.08")), 7.0);
+	TestEqual(TEXT("no header"), FKismetAICurlModelClient::ParseRetryAfter(TEXT("retry-after=; 429 0.08")), -1.0);
+	TestEqual(TEXT("a date"), FKismetAICurlModelClient::ParseRetryAfter(TEXT("retry-after=Wed, 21 Oct 2026 07:28:00 GMT; 429 0.08")), -1.0);
+	TestEqual(TEXT("a curl that cannot print headers"), FKismetAICurlModelClient::ParseRetryAfter(TEXT("retry-after=%header{retry-after}; 429 0.08")), -1.0);
+	TestEqual(TEXT("a very long wait is capped"), FKismetAICurlModelClient::ParseRetryAfter(TEXT("retry-after=86400; 429 0.08")), 120.0);
+
 	Parse(TEXT("curl: (6) Could not resolve host: api.invalid"), Code, Connect);
 	TestEqual(TEXT("error only: no status"), Code, 0);
 	TestEqual(TEXT("error only: connect unknown"), Connect, -1.0);

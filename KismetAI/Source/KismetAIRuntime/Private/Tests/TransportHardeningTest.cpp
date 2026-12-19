@@ -38,7 +38,7 @@ bool FTransport_ArgsCarryNoSecrets::RunTest(const FString& Parameters)
 	TestTrue(TEXT("argv references the config file"), Args.Contains(TEXT("--config \"/tmp/scratch/curl.cfg\"")));
 	TestTrue(TEXT("argv posts the body file"), Args.Contains(TEXT("-d \"@/tmp/scratch/body.json\"")));
 	TestTrue(TEXT("argv writes the response file"), Args.Contains(TEXT("-o \"/tmp/scratch/response.sse\"")));
-	TestTrue(TEXT("argv still asks for the status code"), Args.Contains(TEXT("-w \"%{http_code} %{time_connect}\"")));
+	TestTrue(TEXT("argv still asks for the status code"), Args.Contains(TEXT("-w \"retry-after=%header{retry-after}; %{http_code} %{time_connect}\"")));
 	TestTrue(TEXT("argv keeps the endpoint"), Args.Contains(TEXT("https://api.anthropic.com/v1/messages")));
 	return true;
 }

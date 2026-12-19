@@ -277,8 +277,21 @@ FString FKismetAICurlModelClient::BuildCurlArgs(
 		TEXT("--config \"%s\" ")
 		TEXT("-d \"@%s\" ")
 		TEXT("-o \"%s\" ")
-		TEXT("-w \"%%{http_code} %%{time_connect}\""),
+		TEXT("-w \"retry-after=%%header{retry-after}; %%{http_code} %%{time_connect}\""),
 		ConnectTimeoutSeconds, IdleTimeoutSeconds, CeilingSeconds, *Url, *ConfigPath, *BodyPath, *OutputPath);
+}
+
+double FKismetAICurlModelClient::ParseRetryAfter(const FString& StdOut)
+{
+	const int32 Start = StdOut.Find(TEXT("retry-after="), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+	if (Start == INDEX_NONE) return -1.0;
+	FString Value = StdOut.Mid(Start + 12);
+	int32 End = INDEX_NONE;
+	if (!Value.FindChar(TEXT(';'), End)) return -1.0;
+	Value = Value.Left(End).TrimStartAndEnd();
+	if (Value.IsEmpty() || !Value.IsNumeric()) return -1.0;
+	const double Seconds = FCString::Atod(*Value);
+	return Seconds > 0.0 ? FMath::Min(Seconds, MaxRetryAfterSeconds) : -1.0;
 }
 
 TSharedPtr<FJsonObject> FKismetAICurlModelClient::ParseErrorJson(const FString& Body)
@@ -593,6 +606,7 @@ FModelCallOutcome FKismetAICurlModelClient::Call(
 
 	FModelCallOutcome Outcome = ClassifyAttempt(*Provider, *State, RawOutput, ExitCode, ResponseCode, bExecOk, bCancelled, ConnectSeconds,
 		KismetAIProviders::IsSelfHosted(KismetAIProviders::ResolveProfile(Config)) ? IdleTimeoutFor(Config) : 0);
+	Outcome.RetryAfterSeconds = ParseRetryAfter(StdOut);
 	Outcome.EffectiveMaxTokens = Config.MaxTokens;
 	Outcome.AttemptCount = 1;
 	return Outcome;
@@ -721,9 +735,6 @@ FModelCallOutcome FKismetAICurlModelClient::ClassifyAttempt(
 		const FString& RawBody = RawOutput;
 		KISMETAI_DEV_LOG(LogKismetAIAgent, Error, TEXT("LLM API returned status %d (curl exit %d)"),
 			ResponseCode, ExitCode);
-
-		// Note: retry-after header is not available via curl subprocess.
-		// The retry logic uses default backoff which is sufficient.
 
 		// HTTP 200, then curl failed: the stream was cut or stalled after the
 		// provider had started answering. An error event the provider sent
