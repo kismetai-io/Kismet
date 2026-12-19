@@ -7,6 +7,8 @@
 
 namespace
 {
+	FString HostVersion;
+
 	TArray<int32> VersionParts(const FString& Version)
 	{
 		FString Core = Version.TrimStartAndEnd();
@@ -35,8 +37,14 @@ int32 KismetAIVersion::Compare(const FString& A, const FString& B)
 	return 0;
 }
 
+void KismetAIVersion::SetForHost(const FString& Version)
+{
+	HostVersion = Version;
+}
+
 FString KismetAIVersion::Current()
 {
+	if (!HostVersion.IsEmpty()) return HostVersion;
 	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("KismetAI"));
 	return Plugin.IsValid() ? Plugin->GetDescriptor().VersionName : FString();
 }

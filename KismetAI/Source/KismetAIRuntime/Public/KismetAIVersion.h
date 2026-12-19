@@ -17,4 +17,8 @@ namespace KismetAIVersion
 	// The running plugin's VersionName from its descriptor; empty when the
 	// plugin is not found.
 	KISMETAIRUNTIME_API FString Current();
+
+	// For a program that hosts the runtime without the plugin: what Current
+	// returns from now on. Call it before any other thread starts.
+	KISMETAIRUNTIME_API void SetForHost(const FString& Version);
 }
