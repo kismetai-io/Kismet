@@ -1,6 +1,6 @@
 # MVP status
 
-Branch `app-mvp`, from `runtime-host-program` rebased on `main` (0.10.6). Nothing is pushed.
+Branch `app-mvp`, from `runtime-host-program` rebased on `main` (0.10.6). Pushed to `origin/app-mvp`; no pull request is open.
 
 | Milestone | State |
 |---|---|
@@ -111,7 +111,7 @@ No user name or computer name is in the packaged programs. The agent host contai
 
 ## Decisions to review
 
-1. **Nothing is pushed.** The brief's push rule was an unfilled either/or, so the safe half was taken.
+1. **Only the branch is pushed.** It went to `origin/app-mvp` after the work was finished. There is no pull request and nothing is merged into `main`.
 2. **No real provider call.** The brief's test key line was also unfilled. All model calls use a fake server.
 3. **The runtime got a seam for tools the hosting program adds** (`GetHostTools`). Without it the loop refuses any
    tool name that is not in the plugin's registry. The other way, adding app tools to the registry, would have shown them
