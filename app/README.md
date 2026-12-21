@@ -100,7 +100,11 @@ The test needs no key and no network: `tests/fake_model.py` stands in for the pr
 
 ## Development
 
-`cargo test` needs no Unreal Engine. `tests/run_test.py` runs `kismet run` against a real project and editor, with the fake
+Code that differs between operating systems is in `src/platform`: `windows` and `macos` give the same names, chosen with
+`cfg`, and nothing else in the core names a system. The app is built and tested on Windows. The macOS side compiles and
+passes its unit tests; the rest of the port is tracked in [docs/STATUS.md](docs/STATUS.md#macos-port).
+
+`cargo test` needs no Unreal Engine, on Windows or macOS. CI runs it on both (`.github/workflows/app.yml`). `tests/run_test.py` runs `kismet run` against a real project and editor, with the fake
 model: restart, compile error, killed editor, killed app and resume, and cancel. The diagnostic fixtures in `tests/fixtures` are real UBT output
 with the user name replaced. For editors used in development pass `--config-dir`, so they stay out of `~/.kismet`.
 
