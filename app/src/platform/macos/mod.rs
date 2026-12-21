@@ -296,19 +296,32 @@ pub fn on_console_stop(cancel: &Cancel) {
 
 pub struct NamedLock(#[allow(dead_code)] File);
 
+/// A lock that was just released can still read as held for a moment: flock
+/// belongs to the open file, and a child this process forked shares that open
+/// file until its exec closes it. So "held" is believed only after this long.
+const FORK_GRACE: Duration = Duration::from_millis(100);
+
+/// Takes an exclusive flock. False when another holder kept it for `timeout`.
+fn flock(file: &File, timeout: Duration) -> std::io::Result<bool> {
+    let deadline = Instant::now() + timeout.max(FORK_GRACE);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(POLL),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
 /// A lock between processes of this user, held until the guard is dropped or
 /// the holder dies: flock on a file in the temporary folder.
 pub fn lock_named(name: &str, timeout: Duration) -> Result<Option<NamedLock>> {
     let path = std::env::temp_dir().join(format!("{name}.lock"));
     let file = OpenOptions::new().create(true).write(true).truncate(false).open(&path)?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(NamedLock(file))),
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(POLL),
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::fs::TryLockError::Error(e)) => bail!("cannot lock {}: {e}", path.display()),
-        }
+    match flock(&file, timeout) {
+        Ok(taken) => Ok(taken.then_some(NamedLock(file))),
+        Err(e) => bail!("cannot lock {}: {e}", path.display()),
     }
 }
 
@@ -316,10 +329,10 @@ pub fn lock_named(name: &str, timeout: Duration) -> Result<Option<NamedLock>> {
 /// releases it when this process ends, however it ends.
 pub fn open_exclusive(path: &Path) -> std::io::Result<File> {
     let file = OpenOptions::new().create(true).write(true).truncate(false).open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(Error::from(ErrorKind::WouldBlock)),
-        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    if flock(&file, Duration::ZERO)? {
+        Ok(file)
+    } else {
+        Err(Error::from(ErrorKind::WouldBlock))
     }
 }
 
