@@ -185,7 +185,7 @@ impl Session {
             fields["plugin_version"] = version.into();
         }
         if record.state == State::Crashed {
-            if let Some(log) = record.crash_log.or_else(|| editor::crash_log(&self.project, record.launched_at)) {
+            if let Some(log) = record.crash_log.or_else(|| editor::crash_log(&self.project, record.launched_at, record.editor.map_or(0, |e| e.pid))) {
                 lines.push(format!("log      {}", log.display()));
                 fields["crash_log"] = json!(log);
             }
@@ -455,6 +455,9 @@ impl Session {
     // ── patch ───────────────────────────────────────────────────────────────
 
     pub fn patch(&mut self) -> Result<(String, f64)> {
+        if let Some(why) = platform::NO_LIVE_CODING {
+            bail!("{why}");
+        }
         let (id, lock) = self.ready_editor("patch")?;
         let started = Instant::now();
         self.out.progress("compiling with Live Coding");

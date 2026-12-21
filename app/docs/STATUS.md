@@ -13,19 +13,19 @@ Branch `app-mvp`, from `runtime-host-program` rebased on `main` (0.10.6). Pushed
 
 ## macOS port
 
-Branch `app-mac`, from `app-mvp`, pushed to `origin/app-mac`. Milestone 1 was done on the Windows PC, not on a Mac, so that
-the Windows suites could be run on the change instead of only compiled. The other milestones need a Mac.
+Branch `app-mac`, from `app-mvp`, pushed to `origin/app-mac`. Milestone 1 was done on the Windows PC. The rest is being
+done on a Mac: Apple M3 Pro, 18 GB, macOS 27.2.1, Xcode 16.4, UE 5.8.4 from the launcher (no source engine).
 
 | Milestone | State |
 |---|---|
-| 1. Platform layer | Done. Verified on Windows; on macOS compiled and unit-tested in CI only |
-| 2. Supervisor on macOS | Not started. A first macOS side of processes, groups and locks exists (below) |
-| 3. Agent host on macOS | Not started |
+| 1. Platform layer | Done. Verified on Windows, and on this Mac |
+| 2. Supervisor on macOS | Done and verified on a real editor, with the limits below |
+| 3. Agent host on macOS | In progress |
 | 4. `kismet run` on macOS | Not started |
-| 5. Desktop app on macOS | Not started. It compiles for macOS in CI |
-| 6. Both systems | CI job added (`.github/workflows/app.yml`). Scripts and README not done |
+| 5. Desktop app on macOS | Not started. It compiles for macOS |
+| 6. Both systems | CI job exists (`.github/workflows/app.yml`). Scripts and README not done |
 
-### Done and verified
+### Done and verified on Windows (milestone 1)
 
 On the Windows PC, with the code of milestone 1:
 
@@ -46,22 +46,102 @@ In CI (GitHub runners, `windows-latest` and `macos-latest`, Apple silicon): both
 clean and the desktop crate compiles on both. Rust tests: 44 of 44 on Windows, 41 of 41 on macOS; each system runs
 its own platform tests (9 on Windows, 6 on macOS). The window logic tests pass on both.
 
-### Done and not verified
+### Done and verified on the Mac
 
-`src/platform/macos` gives every name the core uses, through `libc`. Its unit tests run in CI: a process's identity
-includes its start time, ending a group ends its children and the exit is observed, an exit code is collected, a named lock
-and an exclusive file are held, a detached process runs. Nothing in it has run with an editor, the engine or a real project.
+The test project is a small C++ project with this branch's plugin copied into `Plugins`. It is not in the repository.
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` | First run: 40 of 41, see "Failed" below. Now 56 of 56, and 30 runs in a row without a failure |
+| clippy, macOS (workspace) and Windows (core crate, cross-checked from the Mac) | clean |
+| `attach` | Engine from the launcher's list, Xcode 16.4 in the range the engine accepts (15.2 to 27.9), clang, plugin, target |
+| `build` | 2.9 s with nothing to do, 6.3 s after a one-line change. A clean build of project and plugin took 294 s |
+| Compile, link and header tool errors | Reported with file and line from real output; the fixtures are that output |
+| `launch` | Ready after 72 s the first time, 20 to 23 s after that |
+| `restart`, 10 times in a row, each after a one-line `.cpp` change | 10 of 10 end in Ready with the new value in the editor's log. Times below |
+| `quit` | 2.8 to 3.8 s, exit code 0, lockfile gone |
+| Editor killed (`SIGKILL`) | Crashed recorded 0.1 to 0.2 s after the kill, exit code 137 |
+| Fatal error in the editor | Crashed 1.5 to 1.8 s after the trigger, exit code 1, with the log of the engine's crash report |
+| Monitor killed | The editor survives. The next command starts a new monitor, which records a later kill with exit code 137 |
+| Editor started by hand | `build` refuses and names the pid; `attach` adopts it; `quit` then works |
+| Launch after a failed build | Stops after 37 s: "waits for an answer in its message box 'Missing MacProbe Modules'" |
+| `test KismetAI.Lifecycle` | 9 passed in a separate headless editor, 24 s |
+| `patch` | "there is no Live Coding on macOS", exit code 1. The agent is not offered `patch_editor` |
+
+`kismet restart`, 10 runs, seconds:
+
+| | Median | Min | Max |
+|---|---|---|---|
+| Quit, until the process is gone | 3.7 | 2.8 | 3.8 |
+| Build | 6.3 | 6.2 | 6.4 |
+| Launch, until ready | 22.3 | 20.8 | 22.8 |
+| **Total** | **32.1** | **30.8** | **32.5** |
+
+### How macOS differs, and what was built for it
+
+- **Engines.** The launcher lists what it installed in `~/Library/Application Support/Epic/UnrealEngineLauncher/LauncherInstalled.dat`;
+  an engine is the entry named `UE_<version>`. Builds from source are registered in `.../Epic/UnrealEngine/Install.ini`
+  under `[Installations]`, by GUID. Both are read as the engine reads them (`DesktopPlatformBase.cpp`, `DesktopPlatformMac.cpp`).
+  Only the launcher's list was tried: this Mac has no source build.
+- **Xcode.** UBT takes the Xcode that `xcode-select -p` names and reads its version from the `Info.plist` beside the
+  Developer folder. `attach` does the same and compares with `MinVersion` and `MaxVersion` in the engine's `Apple_SDK.json`.
+  The Command Line Tools alone are reported as "not a full Xcode". A second check runs the toolchain's `clang++`.
+- **Diagnostics.** clang prints `file:line:column: error: message`, with no code; a warning's code is its flag (`-Wunused-variable`).
+  Apple's linker spreads an undefined symbol over several lines: it is reported with the object file, code `ld`, and the symbol.
+- **The editor's helpers are not in its process group.** The engine starts every process in a group of its own
+  (`MacPlatformProcess.cpp`: `POSIX_SPAWN_SETPGROUP`), so a group alone holds none of them. The macOS job now also follows
+  what its members start, by looking at the process table five times a second, and it finds the crash reporter by the crash
+  folder in its command line. The Zen server, its crash handler and the trace server are left alone by name: all editors
+  share them, and they end by themselves. This answers decision 3: a process group was not enough.
+- **A job that must end with kismet has a guard.** A process group survives its owner. A `kill_on_close` job starts a small
+  `/bin/sh` that waits on a pipe from kismet and ends the group when the pipe closes. Builds, test editors and the agent
+  host use it.
+- **Exit codes of an adopted editor are known** (decision 4). A kqueue with `NOTE_EXITSTATUS` gives the status of a process
+  that is not a child, to anyone who may signal it. The monitor must be watching when the editor ends; an editor that ended
+  while no monitor ran still reads as 0, and the lockfile decides.
+- **Logs and crash reports are not in the project.** The editor's log is `~/Library/Logs/Unreal Engine/<Project>Editor/<Project>.log`.
+  An installed engine writes crash reports of all projects to `~/Library/Application Support/Epic/UnrealEngine/<version>/Saved/Crashes/CrashReport-UE-<Project>-pid-<pid>-<id>`.
+  `status` shows the report whose folder names the editor's pid.
+- **The crash reporter holds the plugin's port.** It is started by the crashing editor and inherits its listening socket,
+  so the next editor's plugin cannot bind 8323 while the reporter's window is open, gives up after 120 s, and `launch`
+  waited its full timeout. The monitor now ends the reporter as soon as a later command accepts the crash or starts an
+  editor, and after 60 s otherwise, as on Windows. On Windows nothing changed.
+- **The message box at launch** is an `NSAlert` on a Mac. Windows of other programs cannot be listed without the Screen
+  Recording permission, so it is recognised by the editor's log, which ends with "Incompatible or missing module" while the
+  alert is open. No other dialog is recognised: see "Open".
 
 ### Failed, and what was done
 
+- **One Rust test failed on the first run here**, about one run in five: a file lock that had just been released still read
+  as held. `flock` belongs to the open file, and a child that another thread forked shares it until its `exec`. A lock is
+  now believed to be held only after 100 ms. The test is unchanged.
+- **The first build of the test project failed.** The plugin was a symbolic link, and Unreal Build Accelerator refuses to
+  write through one ("dir not populated"). The test project has a copy of the plugin. A project with a linked plugin needs
+  `-NoUBA -NoUBALocal`, which `kismet build` does not pass.
+- **An adopted editor's kill was first recorded with exit code 0.** A large process is a zombie for a moment before its exit
+  is announced, and the status was given up too early. It is now waited for.
+- **A relaunch after a real crash hung for 10 minutes**: the crash reporter and the port, above.
 - macOS CI first failed to compile the desktop crate: Tauri needs `desktop/icons/icon.png` there. The PNG was taken out of
-  the existing `icon.ico`, so the icon is the same. The Tauri config is unchanged.
-- macOS CI then failed 2 tests, both with Windows paths as input. One showed a real fault: the project matcher turned `/`
-  into `\`, so on macOS any `.uproject` of the same name matched. Fixed. The Windows-only inputs run on Windows only, and
-  macOS has its own cases. No test was removed.
-- One macOS CI job was cancelled after 15 minutes without a runner. It was run again.
+  the existing `icon.ico`.
+- macOS CI then failed 2 tests with Windows paths as input. One showed a real fault in the project matcher. Fixed, and the
+  inputs are split by system. No test was removed.
+
+### Open, or not verified
+
+- **Dialogs of a running editor are not named.** On Windows a command that gets no answer lists the editor's window titles.
+  On macOS that needs the Screen Recording permission, which was not asked for, so the message ends without the list.
+- **ShaderCompileWorker was never seen** on this Mac, also with `-DDC-ForceMemoryCache`. That a job ends processes its
+  members started in other groups is tested with a stand-in and with the real crash reporter, not with a shader worker.
+- **"User closes the window" was not tried**: nothing here can click, and asking the editor to quit through System Events
+  needs a permission. The same code path as `quit` (exit code 0, no lockfile) reads as Down.
+- A port held by another program, or by the crash reporter of an editor kismet never watched, still makes `launch` wait
+  for its timeout.
+- Source engines: lookup and crash folder are written from the engine source and not tried.
+- `SIGTERM` does not end the engine's crash reporter. kismet uses `SIGKILL`.
 
 ### Rerun on Windows: every change to code Windows uses
+
+From milestone 1:
 
 - `src/win.rs` is `src/platform/windows/mod.rs`, and `src/secrets.rs` is `src/platform/windows/secrets.rs`. Code unchanged.
 - Moved into `platform/windows` with the same values and order: engine lookup (HKLM, HKCU `Builds`, beside the project,
@@ -76,29 +156,44 @@ and an exclusive file are held, a detached process runs. Nothing in it has run w
 - `windows-sys` is a Windows-only dependency. `libc` is a macOS-only one.
 - New: `desktop/icons/icon.png` (not used on Windows) and `.github/workflows/app.yml`.
 
-Not rerun, because nothing in them changed: the plugin suite and the agent host tests.
+From milestone 2:
+
+- `src/diagnostics.rs`: a location may now be `file:line:column` (clang), a message may end in a `[-W...]` flag, and
+  lines of Apple's linker are read. MSVC and UHT lines take the same path as before; the Windows fixtures and tests are unchanged.
+- `src/editor.rs`: `crash_log` takes the editor's pid and asks `platform::crash_folders` and `platform::editor_log`. On
+  Windows those return `Saved\Crashes` and `Saved\Logs\<Project>.log`, as before. A report folder that names a pid
+  (`-pid-<n>-`) is used only for that pid; Windows folders name none.
+- `src/monitor.rs`: `end_children` may stop waiting for the crash reporter early, only where
+  `platform::CRASH_REPORTER_HOLDS_PORT` is true. It is false on Windows.
+- `src/commands.rs`: `patch` fails first where `platform::NO_LIVE_CODING` says why. It is `None` on Windows.
+- `src/tools.rs`: the tool list and the instructions are built by functions. On Windows `instructions()` returns the same
+  text and `specs()` the same nine tools; a test checks both. `run.rs` calls `tools::instructions()`.
+- New constants and functions in `platform/windows`: `NO_LIVE_CODING`, `CRASH_REPORTER_HOLDS_PORT`, `crash_folders`, `editor_log`.
+- `agent-host/Source`: the Windows calls are inside `#if PLATFORM_WINDOWS`, unchanged. This must be rebuilt and `host_test.py` rerun.
+
+Checked from the Mac: `cargo check` and clippy for `x86_64-pc-windows-msvc` pass for the core crate. They do not work for the
+desktop crate (its resource compiler is missing here), so that crate's Windows build is checked by CI only.
 
 ### Decisions to review
 
-1. **Milestone 1 on Windows.** The prompt was written for a Mac; this PC is Windows. Doing the refactor here let the
-   Windows suites run on it. Its blanks (the Mac's details, a test key, the push rule) were not filled: no real key was
-   used, and only `app-mac` was pushed, as you said.
-2. **A real macOS side now, not stubs only.** Processes, groups, locks and the console use `libc` and are unit-tested in
-   CI, so milestone 2 starts from tested code. What is not built fails and says so:
-   - window titles and message boxes are empty: reading other programs' window titles needs the Screen Recording permission
-   - keys: saving fails, `KISMET_API_KEY` still works. Never a file instead
-   - engine lookup: only a path beside the project
-   - the Xcode check: reported as missing, so `attach` fails on macOS until it is built
-   - Live Coding: none, so a build is never refused for it
-3. **A job on macOS is a process group.** It is not a Windows job: a member can leave by starting its own session, and a
-   `kill_on_close` group ends when the job is dropped, not when kismet is killed. Milestone 2 must decide whether that
-   meets the prompt's guarantees.
-4. **An adopted editor's exit code is 0 on macOS.** Only the parent learns a process's status. With 0, the lockfile
-   the plugin leaves decides, which still reports a kill or a crash as one. A crash while quitting would read as clean.
-5. **The test editor on macOS is the editor itself.** There is no `UnrealEditor-Cmd` on a Mac; the engine's own automation
-   tool uses `UnrealEditor.app/Contents/MacOS/UnrealEditor` (`AutomationUtils/CommandletUtils.cs`).
-6. **CI uses action tags, as `main` does.** The unmerged branch `ci/pin-actions` would pin them to commit SHAs.
-7. **Tests split by system.** Inputs only Windows reads as paths run on Windows only, with `cfg` in the test code.
+1. **Milestone 1 on Windows.** The prompt was written for a Mac; that PC is Windows. Doing the refactor there let the
+   Windows suites run on it.
+2. **The brief's blanks were filled from the machine.** The Mac's details were read, not asked for. A new test project was
+   made outside the repository. The line about a test key was not resolved, so no real provider was called.
+3. **A job on macOS follows processes, it does not contain them.** Something that starts between two looks and outlives
+   its parent by less than 200 ms can be missed, and a process could hide by starting a session and losing its parent first.
+   macOS has nothing like a job object for programs that are not sandboxed. See "How macOS differs".
+4. **Shared engine services are kept by name**: `zenserver`, `crashpad_handler`, `UnrealTraceServer`. A new engine version
+   may add one, and the job would end it with the editor. It would be started again by the next editor.
+5. **The guard is `/bin/sh`**, not a second copy of kismet, so that the library needs no program of its own.
+6. **The crash reporter is ended early on macOS** when someone moves on, which can cut off a person who is typing a
+   description into its window.
+7. **A lock on macOS is believed to be held only after 100 ms.** A refusal ("another kismet command is running") comes
+   that much later.
+8. **The test editor on macOS is the editor itself.** There is no `UnrealEditor-Cmd` on a Mac.
+9. **CI uses action tags, as `main` does.** The unmerged branch `ci/pin-actions` would pin them to commit SHAs.
+10. **Tests split by system.** Inputs only one system reads as paths run on that system only, with `cfg` in the test code.
+11. **The linker's diagnostics have the code `ld`**, and clang errors have none. The model sees an empty `code`.
 
 ## Done when
 

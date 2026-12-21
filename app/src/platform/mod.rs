@@ -8,7 +8,7 @@
 //! - `on_console_stop`: Ctrl+C sets a `Cancel`
 //! - locks between processes: `lock_named`, `open_exclusive`, `is_held`
 //! - the engine: `engine_candidates`, `build_command`, `editor_exe`, `editor_cmd_exe`,
-//!   `live_coding_active`, `toolchain_checks`, `BINARIES`
+//!   `live_coding_active`, `NO_LIVE_CODING`, `toolchain_checks`, `BINARIES`, `crash_folders`, `editor_log`
 //! - `home_dir`, `no_console` and `secrets`, the provider keys
 //!
 //! Windows is what was built and tested first. macOS is being ported: what it

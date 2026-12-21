@@ -7,6 +7,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include <cstdio>
+#if PLATFORM_WINDOWS
 #include <io.h>
 #include "Windows/WindowsHWrapper.h"
 
@@ -18,6 +19,21 @@ void TakeStdout()
 	_dup2(_fileno(stderr), _fileno(stdout));
 	SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
 }
+#else
+#include <cerrno>
+#include <csignal>
+#include <unistd.h>
+
+static int GProtocolOut = -1;
+
+void TakeStdout()
+{
+	GProtocolOut = dup(STDOUT_FILENO);
+	dup2(STDERR_FILENO, STDOUT_FILENO);
+	// A write to an app that is gone must fail, not end this process before it has cleaned up.
+	signal(SIGPIPE, SIG_IGN);
+}
+#endif
 
 FString ToLine(const TSharedRef<FJsonObject>& Object)
 {
@@ -34,9 +50,18 @@ void SendEvent(const TCHAR* Event, const TSharedRef<FJsonObject>& Fields)
 	FScopeLock Lock(&Mutex);
 	for (int32 At = 0; At < Line.Length();)
 	{
-		DWORD Written = 0;
 		// Fails when the app is gone. Its end of stdin is closed then too, and that ends this process.
+#if PLATFORM_WINDOWS
+		DWORD Written = 0;
 		if (!WriteFile(GProtocolOut, Line.Get() + At, Line.Length() - At, &Written, nullptr)) return;
+#else
+		const ssize_t Written = write(GProtocolOut, Line.Get() + At, Line.Length() - At);
+		if (Written < 0)
+		{
+			if (errno == EINTR) continue;
+			return;
+		}
+#endif
 		At += Written;
 	}
 }

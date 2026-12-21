@@ -10,11 +10,13 @@ pub mod secrets;
 use crate::cancel::Cancel;
 use anyhow::{anyhow, bail, Result};
 use std::fs::{File, OpenOptions};
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(20);
@@ -34,7 +36,30 @@ pub struct Process {
     /// A child of this process: its exit status can be collected, and must be,
     /// or it stays a zombie that still looks alive.
     child: bool,
+    /// For a process that is not a child: a kqueue that reports its exit with
+    /// its status. macOS gives the status to any process that may signal the
+    /// other one, so an adopted editor's exit code is known too, as long as
+    /// someone was watching when it ended.
+    watch: Option<OwnedFd>,
     status: Mutex<Option<i32>>,
+}
+
+/// A kqueue that fires once when `pid` exits. None when it is already gone.
+fn watch_exit(pid: u32) -> Option<OwnedFd> {
+    unsafe {
+        let queue = libc::kqueue();
+        if queue < 0 {
+            return None;
+        }
+        let queue = OwnedFd::from_raw_fd(queue);
+        let mut change: libc::kevent = std::mem::zeroed();
+        change.ident = pid as usize;
+        change.filter = libc::EVFILT_PROC;
+        change.flags = libc::EV_ADD | libc::EV_ONESHOT;
+        change.fflags = libc::NOTE_EXIT | libc::NOTE_EXITSTATUS;
+        let added = libc::kevent(queue.as_raw_fd(), &change, 1, std::ptr::null_mut(), 0, std::ptr::null());
+        (added == 0).then_some(queue)
+    }
 }
 
 /// pbi_status of a process that has exited and was not reaped yet.
@@ -56,7 +81,13 @@ impl Process {
     pub fn open(pid: u32) -> Option<Process> {
         let info = bsd_info(pid).filter(|i| i.pbi_status != SZOMB)?;
         let child = info.pbi_ppid == std::process::id();
-        Some(Process { id: ProcessId { pid, created: started(&info) }, child, status: Mutex::new(None) })
+        let id = ProcessId { pid, created: started(&info) };
+        let watch = if child { None } else { watch_exit(pid) };
+        // The pid can have gone to another process while the watch was set up.
+        if watch.is_some() && bsd_info(pid).is_none_or(|i| started(&i) != id.created) {
+            return None;
+        }
+        Some(Process { id, child, watch, status: Mutex::new(None) })
     }
 
     /// The same process instance `id` names, if it still runs.
@@ -67,15 +98,32 @@ impl Process {
     fn from_child(child: &Child) -> Process {
         let pid = child.id();
         let created = bsd_info(pid).map_or(0, |i| started(&i));
-        Process { id: ProcessId { pid, created }, child: true, status: Mutex::new(None) }
+        Process { id: ProcessId { pid, created }, child: true, watch: None, status: Mutex::new(None) }
+    }
+
+    /// The status a watched process ended with, if its exit shows within `wait`.
+    fn watched_exit(&self, wait: Duration) -> Option<i32> {
+        let queue = self.watch.as_ref()?;
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        let timeout = libc::timespec { tv_sec: wait.as_secs() as _, tv_nsec: wait.subsec_nanos() as _ };
+        let fired = unsafe { libc::kevent(queue.as_raw_fd(), std::ptr::null(), 0, &mut event, 1, &timeout) };
+        if fired != 1 || event.fflags & libc::NOTE_EXIT == 0 {
+            return None;
+        }
+        // Without the status flag the system kept it back: unknown, read as 0.
+        Some(if event.fflags & libc::NOTE_EXITSTATUS != 0 { event.data as i32 } else { 0 })
     }
 
     pub fn is_running(&self) -> bool {
+        let mut status = self.status.lock().unwrap();
+        if status.is_some() {
+            return false;
+        }
+        if let Some(raw) = self.watched_exit(Duration::ZERO) {
+            *status = Some(raw);
+            return false;
+        }
         if self.child {
-            let mut status = self.status.lock().unwrap();
-            if status.is_some() {
-                return false;
-            }
             let mut raw = 0;
             match unsafe { libc::waitpid(self.id.pid as i32, &mut raw, libc::WNOHANG) } {
                 0 => return true,
@@ -87,7 +135,13 @@ impl Process {
                 _ => {}
             }
         }
-        bsd_info(self.id.pid).is_some_and(|i| started(&i) == self.id.created && i.pbi_status != SZOMB)
+        if bsd_info(self.id.pid).is_some_and(|i| started(&i) == self.id.created && i.pbi_status != SZOMB) {
+            return true;
+        }
+        // A large process is a zombie for a while before its exit is announced.
+        // The status is worth that wait: it tells a kill from a clean exit.
+        *status = Some(self.watched_exit(Duration::from_secs(5)).unwrap_or(0));
+        false
     }
 
     /// True when the process exited within the timeout.
@@ -104,9 +158,9 @@ impl Process {
         }
     }
 
-    /// The exit code, or 128 + the signal that ended it. 0 for a process that is
-    /// not a child of this one: macOS gives its status only to the parent, and 0
-    /// leaves the verdict to the lockfile the plugin leaves behind.
+    /// The exit code, or 128 + the signal that ended it. 0 when the status is not
+    /// known: the process is not a child and ended before this one watched it.
+    /// 0 leaves the verdict to the lockfile the plugin leaves behind.
     pub fn exit_code(&self) -> u32 {
         match *self.status.lock().unwrap() {
             Some(raw) if libc::WIFEXITED(raw) => libc::WEXITSTATUS(raw) as u32,
@@ -156,10 +210,13 @@ fn all_pids() -> Vec<u32> {
     pids.into_iter().filter(|pid| *pid > 0).map(|pid| pid as u32).collect()
 }
 
+/// The file name of a process's program. Not proc_name, which cuts a name at
+/// 16 characters: CrashReportClient has 17.
 fn name(pid: u32) -> Option<String> {
-    let mut buffer = [0u8; 256];
-    let length = unsafe { libc::proc_name(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-    (length > 0).then(|| String::from_utf8_lossy(&buffer[..length as usize]).into_owned())
+    let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let length = unsafe { libc::proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    let path = (length > 0).then(|| String::from_utf8_lossy(&buffer[..length as usize]).into_owned())?;
+    Some(path.rsplit('/').next().unwrap_or(&path).to_string())
 }
 
 /// (pid, name) of every process whose name starts with `prefix`.
@@ -172,15 +229,52 @@ pub fn processes_named(prefix: &str) -> Vec<(u32, String)> {
         .collect()
 }
 
-/// Titles of a process's windows. Not built for macOS: reading other programs'
-/// window titles needs the Screen Recording permission. Empty.
+/// Titles of a process's windows. Always empty on macOS: reading other
+/// programs' window titles needs the Screen Recording permission, which kismet
+/// does not ask for. A dialog that stops the editor is therefore not named.
 pub fn window_titles(_pid: u32) -> Vec<String> {
     Vec::new()
 }
 
-/// Message boxes a starting editor shows. Not built for macOS yet. Empty.
-pub fn message_boxes(_pid: u32) -> Vec<String> {
-    Vec::new()
+/// Message boxes a starting editor shows. Windows cannot be listed here without
+/// the Screen Recording permission, so this knows one box only, the one that
+/// stops a launch after a failed build: the engine writes the modules it misses
+/// to its log and then waits in an alert ("Missing <Project> Modules"). The log
+/// ends with those lines for as long as nobody answers.
+pub fn message_boxes(pid: u32) -> Vec<String> {
+    let line = Process::open(pid).and_then(|p| p.command_line()).unwrap_or_default();
+    let project = line.split('"').flat_map(|part| part.split(' ')).chain(line.split('"')).find_map(|argument| {
+        let file = Path::new(argument.trim());
+        file.extension().is_some_and(|e| e == "uproject").then(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()))?
+    });
+    let Some(project) = project else { return Vec::new() };
+    let log = editor_log(Path::new(""), &project);
+    let quiet = std::fs::metadata(&log).ok().and_then(|m| m.modified().ok()).and_then(|at| at.elapsed().ok());
+    if quiet.is_none_or(|quiet| quiet < QUIET) {
+        return Vec::new();
+    }
+    let text = read_tail(&log, 16 * 1024).unwrap_or_default();
+    missing_modules_box(&text, &project).into_iter().collect()
+}
+
+/// A log that was written this recently belongs to an editor that is still working.
+const QUIET: Duration = Duration::from_secs(5);
+
+/// The title of the box the engine shows when the log ends with the modules it misses.
+fn missing_modules_box(log: &str, project: &str) -> Option<String> {
+    let missing = log.lines().rev().map(str::trim).filter(|line| !line.is_empty());
+    let count = missing.take_while(|line| line.contains("Incompatible or missing module: ")).count();
+    (count > 0).then(|| format!("Missing {project} Modules"))
+}
+
+fn read_tail(path: &Path, bytes: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(bytes))).ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    Some(String::from_utf8_lossy(&tail).into_owned())
 }
 
 /// Ends one process with SIGKILL. `exit_code` has no meaning here.
@@ -205,20 +299,106 @@ pub fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Pro
 
 // ── jobs ────────────────────────────────────────────────────────────────────
 
-/// A process group. The first process started in it leads it; the others join.
-/// Unlike a Windows job, a process can leave its group (by starting a session of
-/// its own), and nothing ends the group when this process is killed: only a
-/// clean exit or drop of a `kill_on_close` job does.
+/// A process group, and what its members started.
+///
+/// A group alone does not hold an Unreal editor's helpers: the engine starts
+/// every process in a group of its own (MacPlatformProcess.cpp, CreateProc), so
+/// a shader compiler or the crash reporter is never in the editor's group. The
+/// job therefore keeps looking at the process table and remembers what its
+/// members start. Members are the group, those, and the crash reporter that
+/// names the first process's crash.
+///
+/// Two more things a Windows job does by itself are done by hand. A group does
+/// not end when its owner is killed, so a `kill_on_close` job has a guard: a
+/// small process that waits on a pipe from this one and ends the group when the
+/// pipe closes, however this process ended. And services that all editors share
+/// are left alone by name, where Windows lets them break away.
 pub struct Job {
     group: Mutex<Option<i32>>,
     kill_on_close: bool,
+    guard: Mutex<Option<Guard>>,
+    /// Processes that members started, in any group.
+    seen: Arc<Mutex<Vec<ProcessId>>>,
+    dropped: Arc<AtomicBool>,
+}
+
+/// Started by one editor, used by all of them, and they end by themselves when
+/// the last editor is gone: the Zen storage server with its crash handler, and
+/// the trace server.
+const SHARED: [&str; 3] = ["zenserver", "crashpad_handler", "UnrealTraceServer"];
+const LOOK: Duration = Duration::from_millis(200);
+
+fn alive(id: ProcessId) -> bool {
+    bsd_info(id.pid).is_some_and(|i| started(&i) == id.created && i.pbi_status != SZOMB)
+}
+
+/// Adds what the group and the processes in `seen` have started since the last look.
+fn look(group: i32, seen: &Mutex<Vec<ProcessId>>) {
+    let table: Vec<(u32, libc::proc_bsdinfo)> = all_pids().into_iter().filter_map(|pid| Some((pid, bsd_info(pid)?))).collect();
+    let mut seen = seen.lock().unwrap();
+    seen.retain(|id| table.iter().any(|(pid, i)| *pid == id.pid && started(i) == id.created && i.pbi_status != SZOMB));
+    let mut parents: Vec<u32> = table.iter().filter(|(_, i)| i.pbi_pgid as i32 == group).map(|(pid, _)| *pid).collect();
+    parents.extend(seen.iter().map(|id| id.pid));
+    let mut next = 0;
+    while let Some(parent) = parents.get(next).copied() {
+        next += 1;
+        for (pid, info) in table.iter().filter(|(_, i)| i.pbi_ppid == parent && i.pbi_status != SZOMB) {
+            if parents.contains(pid) || name(*pid).is_some_and(|n| SHARED.iter().any(|shared| n.starts_with(shared))) {
+                continue;
+            }
+            parents.push(*pid);
+            seen.push(ProcessId { pid: *pid, created: started(info) });
+        }
+    }
+}
+
+struct Guard {
+    child: Child,
+    pipe: Option<ChildStdin>,
+}
+
+impl Guard {
+    /// `read` fails when the pipe closes without a line, which is what the death
+    /// of this process looks like. A line means the job was dropped in order.
+    fn start(group: i32) -> Option<Guard> {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &format!("read line || kill -KILL -- -{group}")])
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // Its own session: what ends the group, or a terminal, must not end the guard first.
+        unsafe {
+            command.pre_exec(|| if libc::setsid() < 0 { Err(Error::last_os_error()) } else { Ok(()) });
+        }
+        let mut child = command.spawn().ok()?;
+        let pipe = child.stdin.take();
+        Some(Guard { child, pipe })
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(mut pipe) = self.pipe.take() {
+            let _ = pipe.write_all(b"done\n");
+        }
+        let _ = self.child.wait();
+    }
 }
 
 impl Job {
-    /// `kill_on_close` ends every member when the job is dropped. That is right
-    /// for a build and wrong for an editor, which may hold unsaved work.
+    /// `kill_on_close` ends every member when the job is dropped or this process
+    /// dies. That is right for a build and wrong for an editor, which may hold
+    /// unsaved work.
     pub fn new(kill_on_close: bool) -> Result<Job> {
-        Ok(Job { group: Mutex::new(None), kill_on_close })
+        Ok(Job {
+            group: Mutex::new(None),
+            kill_on_close,
+            guard: Mutex::new(None),
+            seen: Arc::default(),
+            dropped: Arc::default(),
+        })
     }
 
     fn join(&self, command: &mut Command) {
@@ -229,7 +409,29 @@ impl Job {
     }
 
     fn started(&self, child: &Child) {
-        self.group.lock().unwrap().get_or_insert(child.id() as i32);
+        let mut group = self.group.lock().unwrap();
+        if group.is_none() {
+            *group = Some(child.id() as i32);
+            if self.kill_on_close {
+                *self.guard.lock().unwrap() = Guard::start(child.id() as i32);
+            }
+            let (leader, seen, dropped) = (child.id() as i32, self.seen.clone(), self.dropped.clone());
+            std::thread::spawn(move || {
+                while !dropped.load(SeqCst) {
+                    look(leader, &seen);
+                    std::thread::sleep(LOOK);
+                }
+            });
+        }
+    }
+
+    /// The crash reporter of the first process. The engine starts it in the
+    /// moment of a crash, too late to be seen as a child, with the crash folder
+    /// as its argument, and that folder's name has the pid.
+    fn reporters(group: i32) -> Vec<u32> {
+        let crash = format!("-pid-{group}-");
+        let named = processes_named("CrashReportClient").into_iter().filter_map(|(pid, _)| Process::open(pid));
+        named.filter(|p| p.command_line().is_some_and(|line| line.contains(&crash))).map(|p| p.id.pid).collect()
     }
 
     /// Starts `command` in the group.
@@ -250,22 +452,35 @@ impl Job {
 
     pub fn members(&self) -> Vec<u32> {
         let Some(group) = *self.group.lock().unwrap() else { return Vec::new() };
-        all_pids()
+        look(group, &self.seen);
+        let mut members: Vec<u32> = all_pids()
             .into_iter()
             .filter(|pid| unsafe { libc::getpgid(*pid as i32) } == group)
             .filter(|pid| bsd_info(*pid).is_some_and(|i| i.pbi_status != SZOMB))
-            .collect()
+            .collect();
+        let seen = self.seen.lock().unwrap().clone();
+        let others = seen.into_iter().filter(|id| alive(*id)).map(|id| id.pid).chain(Job::reporters(group));
+        for pid in others {
+            if !members.contains(&pid) {
+                members.push(pid);
+            }
+        }
+        members
     }
 
     pub fn terminate(&self) {
-        if let Some(group) = *self.group.lock().unwrap() {
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+        let Some(group) = *self.group.lock().unwrap() else { return };
+        // What the members started first, while it can still be told whose it is.
+        for pid in self.members() {
+            kill(pid, 1);
         }
+        unsafe { libc::killpg(group, libc::SIGKILL) };
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
+        self.dropped.store(true, SeqCst);
         if self.kill_on_close {
             self.terminate();
         }
@@ -376,22 +591,172 @@ pub fn editor_cmd_exe(engine: &Path) -> PathBuf {
     editor_exe(engine)
 }
 
-/// Where an engine for `association` may be. Only a path next to the project
-/// for now: how the launcher and source builds record engines on a Mac is not
-/// read yet.
-pub fn engine_candidates(association: &str, project_dir: &Path) -> Vec<PathBuf> {
-    vec![project_dir.join(association)]
+/// The folder the engine calls ApplicationSettingsDir on a Mac
+/// (ApplePlatformProcess.cpp): Application Support of the user, then "Epic".
+fn epic_settings() -> Option<PathBuf> {
+    Some(home_dir().ok()?.join("Library/Application Support/Epic"))
 }
+
+/// The folder of launcher engine `association` ("5.8") in the text of
+/// UnrealEngineLauncher/LauncherInstalled.dat. The launcher lists every app it
+/// installed there, and the engine reads the ones named UE_<version>
+/// (DesktopPlatformBase.cpp, ReadLauncherInstallationList).
+fn launcher_install(list: &str, association: &str) -> Option<PathBuf> {
+    let json: serde_json::Value = serde_json::from_str(list.trim_start_matches('\u{feff}')).ok()?;
+    let wanted = format!("UE_{association}");
+    let apps = json["InstallationList"].as_array()?;
+    let app = apps.iter().find(|app| app["AppName"].as_str() == Some(&wanted))?;
+    app["InstallLocation"].as_str().filter(|dir| !dir.is_empty()).map(PathBuf::from)
+}
+
+/// The folder of source build `association` ("{GUID}") in the text of
+/// UnrealEngine/Install.ini, where the engine registers builds that did not
+/// come from the launcher (DesktopPlatformMac.cpp, RegisterEngineInstallation).
+fn registered_build(ini: &str, association: &str) -> Option<PathBuf> {
+    let mut in_section = false;
+    for line in ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = line.eq_ignore_ascii_case("[Installations]");
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| in_section) {
+            if key.trim().eq_ignore_ascii_case(association) {
+                return Some(PathBuf::from(value.trim().trim_matches('"'))).filter(|dir| !dir.as_os_str().is_empty());
+            }
+        }
+    }
+    None
+}
+
+/// A text file the engine wrote: UTF-8, or UTF-16 when a path needed it.
+fn read_text(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    match bytes.strip_prefix(&[0xff, 0xfe]) {
+        Some(wide) => {
+            let units: Vec<u16> = wide.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            Some(String::from_utf16_lossy(&units))
+        }
+        None => Some(String::from_utf8_lossy(&bytes).into_owned()),
+    }
+}
+
+/// Where an engine for `association` may be, in the order to try: the
+/// launcher's list, the list of registered source builds, and a path beside the
+/// project.
+pub fn engine_candidates(association: &str, project_dir: &Path) -> Vec<PathBuf> {
+    let settings = epic_settings();
+    let read = |file: &str| settings.as_ref().and_then(|dir| read_text(&dir.join(file)));
+    [
+        read("UnrealEngineLauncher/LauncherInstalled.dat").and_then(|list| launcher_install(&list, association)),
+        read("UnrealEngine/Install.ini").and_then(|ini| registered_build(&ini, association)),
+        Some(project_dir.join(association)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Where a crash of this project's editor leaves its report. An installed
+/// engine keeps reports of all projects in the user's folder for that engine
+/// version, and each report's folder names the project and the pid. An engine
+/// built from source should use its own Saved folder, by the engine's rule for
+/// its user folder (FPaths::EngineUserDir); that was not tried.
+pub fn crash_folders(project_saved: &Path, engine: Option<&Path>) -> Vec<PathBuf> {
+    let mut folders = vec![project_saved.join("Crashes")];
+    if let Some(engine) = engine {
+        let build: Option<serde_json::Value> =
+            std::fs::read_to_string(engine.join("Engine/Build/Build.version")).ok().and_then(|text| serde_json::from_str(&text).ok());
+        let number = |field: &str| build.as_ref().and_then(|b| b[field].as_u64());
+        if let (Some(settings), Some(major), Some(minor)) = (epic_settings(), number("MajorVersion"), number("MinorVersion")) {
+            folders.push(settings.join(format!("UnrealEngine/{major}.{minor}/Saved/Crashes")));
+        }
+        folders.push(engine.join("Engine/Saved/Crashes"));
+    }
+    folders
+}
+
+/// The editor's own log. On a Mac it is in the user's Logs folder, not in the project.
+pub fn editor_log(project_saved: &Path, project: &str) -> PathBuf {
+    match home_dir() {
+        Ok(home) => home.join(format!("Library/Logs/Unreal Engine/{project}Editor/{project}.log")),
+        Err(_) => project_saved.join("Logs").join(format!("{project}.log")),
+    }
+}
+
+/// The engine starts its crash reporter from the crashing editor, and on a Mac
+/// the reporter inherits the editor's open sockets. Until it ends it holds the
+/// port the plugin listens on, and the next editor's plugin cannot start.
+pub const CRASH_REPORTER_HOLDS_PORT: bool = true;
 
 /// There is no Live Coding on macOS.
 pub fn live_coding_active(_engine: &Path) -> bool {
     false
 }
 
-/// What `attach` checks besides the engine. Xcode is not checked yet, so attach
-/// reports it as missing rather than guess.
-pub fn toolchain_checks(_engine: &Path) -> Vec<(&'static str, std::result::Result<String, String>)> {
-    vec![("xcode", Err("a check for Xcode, which is not built for macOS yet".into()))]
+/// Why `patch` and the agent's patch tool do not exist here.
+pub const NO_LIVE_CODING: Option<&str> =
+    Some("there is no Live Coding on macOS: the engine has it on Windows only. Use kismet restart to build and start the editor again");
+
+// ── Xcode ───────────────────────────────────────────────────────────────────
+
+/// "16.4" as numbers, without zeros at the end: 15.2 is 15.2.0.
+fn version(text: &str) -> Vec<u32> {
+    let mut parts: Vec<u32> = text.trim().split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    while parts.last() == Some(&0) {
+        parts.pop();
+    }
+    parts
+}
+
+fn run(program: &str, args: &[&str]) -> Option<String> {
+    let done = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    done.status.success().then(|| String::from_utf8_lossy(&done.stdout).trim().to_string())
+}
+
+/// The Xcode versions this engine accepts, from Engine/Config/Apple/Apple_SDK.json.
+fn accepted_xcode(engine: &Path) -> (Option<String>, Option<String>) {
+    let json = std::fs::read_to_string(engine.join("Engine/Config/Apple/Apple_SDK.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_default();
+    let field = |name: &str| json[name].as_str().map(String::from);
+    (field("MinVersion"), field("MaxVersion"))
+}
+
+/// What to say about the Xcode that `xcode-select -p` names. UBT finds it the
+/// same way and reads its version from the Info.plist beside the Developer
+/// folder (ApplePlatformSDK.cs), so the Command Line Tools alone do not count.
+fn xcode_check(developer: Option<&Path>, found: Option<&str>, accepted: &(Option<String>, Option<String>)) -> std::result::Result<String, String> {
+    const INSTALL: &str = "Xcode (from the App Store or developer.apple.com), chosen with xcode-select";
+    let developer = developer.ok_or(INSTALL)?;
+    let Some(found) = found else {
+        return Err(format!("{INSTALL}. xcode-select points to {}, which is not a full Xcode", developer.display()));
+    };
+    let (minimum, maximum) = accepted;
+    let range = || format!("{} to {}", minimum.as_deref().unwrap_or("any"), maximum.as_deref().unwrap_or("any"));
+    if minimum.as_ref().is_some_and(|m| version(found) < version(m)) {
+        return Err(format!("a newer Xcode: {found} is selected and this engine accepts {}", range()));
+    }
+    if maximum.as_ref().is_some_and(|m| version(found) > version(m)) {
+        return Err(format!("an older Xcode: {found} is selected and this engine accepts {}", range()));
+    }
+    Ok(format!("{found} ({})", developer.display()))
+}
+
+/// What `attach` checks besides the engine: (name, found or what is missing).
+pub fn toolchain_checks(engine: &Path) -> Vec<(&'static str, std::result::Result<String, String>)> {
+    let developer = run("/usr/bin/xcode-select", &["-p"]).map(PathBuf::from);
+    let plist = developer.as_ref().and_then(|dir| Some(dir.parent()?.join("Info.plist")));
+    let found = plist.and_then(|plist| run("/usr/bin/plutil", &["-extract", "CFBundleShortVersionString", "raw", &plist.to_string_lossy()]));
+    let xcode = xcode_check(developer.as_deref(), found.as_deref(), &accepted_xcode(engine));
+    // The compiler UBT runs. It is missing while Xcode still installs its parts,
+    // and it does not run until the license is accepted.
+    let clang = match developer.map(|dir| dir.join("Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++")) {
+        Some(clang) if clang.is_file() => match run(&clang.to_string_lossy(), &["--version"]) {
+            Some(text) => Ok(text.lines().next().unwrap_or_default().to_string()),
+            None => Err("a clang that runs: open Xcode once, or run sudo xcodebuild -license".to_string()),
+        },
+        _ => Err("Xcode's command line tools (clang++ in its default toolchain)".to_string()),
+    };
+    vec![("xcode", xcode), ("clang", clang)]
 }
 
 #[cfg(test)]
@@ -471,5 +836,114 @@ mod tests {
         let process = spawn_detached(Path::new("/bin/sh"), &args, &std::env::temp_dir()).unwrap();
         assert!(process.wait(Some(Duration::from_secs(5))));
         assert_eq!(process.exit_code(), 0);
+    }
+
+    #[test]
+    fn the_exit_code_of_a_process_that_is_not_a_child_is_observed() {
+        // sh starts a second shell in the background, prints its pid and ends, so
+        // that shell belongs to launchd and not to this process.
+        let out = Command::new("/bin/sh").args(["-c", "(sleep 1; exit 7) >/dev/null 2>&1 & echo $!"]).output().unwrap();
+        let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let process = Process::open(pid).unwrap();
+        assert!(!process.child && process.is_running());
+        assert!(process.wait(Some(Duration::from_secs(5))));
+        assert_eq!(process.exit_code(), 7);
+
+        let out = Command::new("/bin/sh").args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).output().unwrap();
+        let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let process = Process::open(pid).unwrap();
+        kill(pid, 1);
+        assert!(process.wait(Some(Duration::from_secs(5))));
+        assert_eq!(process.exit_code(), 128 + libc::SIGKILL as u32);
+    }
+
+    #[test]
+    fn a_job_that_ends_with_its_owner_ends_when_the_owner_is_killed() {
+        // The owner here is a guard's pipe: closing it without a line is what the
+        // death of the owning process looks like to the guard.
+        let job = Job::new(true).unwrap();
+        let args = ["-c", "sleep 60; true"].map(String::from);
+        let process = job.spawn(Path::new("/bin/sh"), &args, &std::env::temp_dir()).unwrap();
+        let mut guard = job.guard.lock().unwrap().take().expect("a guard was started");
+        assert!(process.is_running());
+        drop(guard.pipe.take());
+        assert!(process.wait(Some(Duration::from_secs(5))), "the group ended with the pipe");
+        assert_eq!(process.exit_code(), 128 + libc::SIGKILL as u32);
+        drop(guard);
+
+        // Dropped in order, the guard ends without touching anything.
+        let job = Job::new(true).unwrap();
+        job.spawn(Path::new("/bin/sh"), &["-c".to_string(), "exit 0".to_string()], &std::env::temp_dir()).unwrap();
+        let guard = job.guard.lock().unwrap().as_ref().map(|g| g.child.id()).unwrap();
+        drop(job);
+        assert!(bsd_info(guard).is_none(), "the guard is gone");
+    }
+
+    #[test]
+    fn launcher_engines_come_from_the_launchers_list() {
+        let list = r#"{"InstallationList": [
+            {"InstallLocation": "/Users/Shared/Epic Games/UE_5.8", "AppName": "FabPlugin_5.8"},
+            {"InstallLocation": "/Users/Shared/Epic Games/UE_5.8", "AppName": "UE_5.8", "AppVersion": "5.8.4-1+++UE5+Release-5.8-Mac"},
+            {"InstallLocation": "/Volumes/Fast/UE_5.9", "AppName": "UE_5.9"}]}"#;
+        assert_eq!(launcher_install(list, "5.8"), Some("/Users/Shared/Epic Games/UE_5.8".into()));
+        assert_eq!(launcher_install(list, "5.9"), Some("/Volumes/Fast/UE_5.9".into()));
+        assert_eq!(launcher_install(list, "5.7"), None);
+        assert_eq!(launcher_install("not json", "5.8"), None);
+    }
+
+    #[test]
+    fn source_builds_come_from_the_engines_install_file() {
+        let ini = "[Other]\n{11111111-2222-3333-4444-555555555555}=/wrong\n\n[Installations]\n\
+                   {11111111-2222-3333-4444-555555555555}=/Users/dev/Unreal Engine\n{AAAAAAAA-2222-3333-4444-555555555555}=\"/Users/dev/ue two\"\n";
+        assert_eq!(registered_build(ini, "{11111111-2222-3333-4444-555555555555}"), Some("/Users/dev/Unreal Engine".into()));
+        assert_eq!(registered_build(ini, "{aaaaaaaa-2222-3333-4444-555555555555}"), Some("/Users/dev/ue two".into()));
+        assert_eq!(registered_build(ini, "5.8"), None);
+    }
+
+    #[test]
+    fn xcode_must_be_a_full_one_in_the_range_the_engine_accepts() {
+        let accepted = (Some("15.2.0".to_string()), Some("16.9.0".to_string()));
+        let developer = Path::new("/Applications/Xcode.app/Contents/Developer");
+        assert_eq!(xcode_check(Some(developer), Some("16.4"), &accepted), Ok("16.4 (/Applications/Xcode.app/Contents/Developer)".into()));
+        assert!(xcode_check(Some(developer), Some("15.2"), &accepted).is_ok());
+        assert!(xcode_check(Some(developer), Some("14.3.1"), &accepted).unwrap_err().starts_with("a newer Xcode"));
+        assert!(xcode_check(Some(developer), Some("26.1"), &accepted).unwrap_err().starts_with("an older Xcode"));
+        let tools = Path::new("/Library/Developer/CommandLineTools");
+        assert!(xcode_check(Some(tools), None, &accepted).unwrap_err().contains("not a full Xcode"));
+        assert!(xcode_check(None, None, &accepted).is_err());
+        assert!(xcode_check(Some(developer), Some("16.4"), &(None, None)).is_ok());
+    }
+
+    #[test]
+    fn a_process_that_a_member_started_in_another_group_is_a_member() {
+        // perl gives the shell's child a group of its own, as the engine does
+        // for every process an editor starts.
+        let job = Job::new(false).unwrap();
+        let script = "perl -e 'setpgrp(0, 0); sleep 60' & wait";
+        let process = job.spawn(Path::new("/bin/sh"), &["-c".to_string(), script.to_string()], &std::env::temp_dir()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let moved = |pid: &u32| unsafe { libc::getpgid(*pid as i32) } != process.id.pid as i32;
+        while !job.members().iter().any(moved) && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+        let outside = job.members().into_iter().find(moved).and_then(Process::open).expect("the other group's process is a member");
+        // It stays one when the process that started it is gone.
+        kill(process.id.pid, 1);
+        assert!(process.wait(Some(Duration::from_secs(5))));
+        assert_eq!(job.members(), [outside.id.pid]);
+        job.terminate();
+        assert!(outside.wait(Some(Duration::from_secs(5))), "ended with the job");
+    }
+
+    #[test]
+    fn the_missing_modules_box_is_read_from_the_end_of_the_log() {
+        // The last lines of a real log of UE 5.8 that waits in that alert.
+        let waiting = "LogInit: Running DelayedAutoRegister Phase EarliestPossiblePluginsLoaded\n\
+                       LogInit: Warning: Incompatible or missing module: MacProbe\n";
+        assert_eq!(missing_modules_box(waiting, "MacProbe"), Some("Missing MacProbe Modules".into()));
+        // Answered: the engine went on, or ended.
+        let answered = format!("{waiting}LogCore: Engine exit requested (reason: EngineExit() was called)\n");
+        assert_eq!(missing_modules_box(&answered, "MacProbe"), None);
+        assert_eq!(missing_modules_box("", "MacProbe"), None);
     }
 }

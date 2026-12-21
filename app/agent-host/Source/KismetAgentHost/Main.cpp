@@ -20,12 +20,16 @@
 #include "Serialization/JsonSerializer.h"
 #include <atomic>
 #include <fcntl.h>
-#include <io.h>
 #include <iostream>
 #include <string>
 #include <thread>
 
+#if PLATFORM_WINDOWS
+#include <io.h>
 #include "Windows/WindowsHWrapper.h"
+#else
+#include <unistd.h>
+#endif
 
 IMPLEMENT_APPLICATION(KismetAgentHost, "KismetAgentHost");
 
@@ -315,7 +319,9 @@ namespace
 
 INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 {
+#if PLATFORM_WINDOWS
 	_setmode(_fileno(stdin), _O_BINARY);
+#endif
 	TakeStdout();
 	GEngineLoop.PreInit(ArgC, ArgV);
 	RemoveEngineFolders();
@@ -355,6 +361,10 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 	RemoveEngineFolders();
 	FEngineLoop::AppExit();
 	// Not a return: the reader thread may still be blocked in the C runtime, and its teardown would wait.
+#if PLATFORM_WINDOWS
 	TerminateProcess(GetCurrentProcess(), 0);
+#else
+	_exit(0);
+#endif
 	return 0;
 }

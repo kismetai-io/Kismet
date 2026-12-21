@@ -526,6 +526,22 @@ fn live_coding_mutex(engine: &Path) -> String {
     format!("Global\\LiveCoding_{}", exe.to_string_lossy().replace(['/', '\\', ':'], "+"))
 }
 
+/// Where a crash of this project's editor leaves its report.
+pub fn crash_folders(project_saved: &Path, _engine: Option<&Path>) -> Vec<PathBuf> {
+    vec![project_saved.join("Crashes")]
+}
+
+/// The editor's own log.
+pub fn editor_log(project_saved: &Path, project: &str) -> PathBuf {
+    project_saved.join("Logs").join(format!("{project}.log"))
+}
+
+/// The crash reporter does not keep the next editor from starting here.
+pub const CRASH_REPORTER_HOLDS_PORT: bool = false;
+
+/// Why there is no Live Coding on this system. There is.
+pub const NO_LIVE_CODING: Option<&str> = None;
+
 /// True while an editor of this engine has a Live Coding session.
 pub fn live_coding_active(engine: &Path) -> bool {
     mutex_exists(&live_coding_mutex(engine))

@@ -82,7 +82,7 @@ pub fn run(project: &Project, request: &Request, cancel: &Cancel, observe: Obser
     host.input.send(&json!({
         "type": "init", "project": project.uproject, "sessions_dir": sessions_dir(project),
         "plugin_version": plugin.map(|p| p.version).unwrap_or_default(),
-        "tools": tools::specs(), "instructions": tools::INSTRUCTIONS,
+        "tools": tools::specs(), "instructions": tools::instructions(),
     }))?;
     expect(&events, "ready")?;
     let id = format!("{:.0}", now() * 1000.0);

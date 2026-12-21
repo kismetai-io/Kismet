@@ -1,0 +1,17 @@
+Setting up bundled DotNet SDK
+/Users/Shared/Epic Games/UE_5.8/Engine/Binaries/ThirdParty/DotNet/10.0/mac-arm64
+Running dotnet Engine/Binaries/DotNET/UnrealBuildTool/UnrealBuildTool.dll MacProbeEditor Mac Development -Project=/Users/dev/projects/MacProbe/MacProbe.uproject -WaitMutex
+Log file: /Users/dev/Library/Application Support/Epic/UnrealBuildTool/Log.txt
+Determining max actions to execute in parallel (12 physical cores, 12 logical cores)
+  Executing up to 12 processes, one per physical core
+UbaServer - Listening on 0.0.0.0:1345
+Invalidating makefile for MacProbeEditor (.embed-config deleted)
+Compiling with non-standard Xcode: /Applications/Xcode_16.4.app/Contents/Developer
+Compiling with Mac SDK 15.5, minimum Target OS version 14.00
+UHT compiled-in object format Default
+/Users/dev/projects/MacProbe/Source/MacProbe/BadHeader.h(11): Error: Unable to find 'class', 'delegate', 'enum', or 'struct' with name 'FNoSuchType'
+Unhandled 1 aggregate exceptions
+
+Result: Failed (OtherCompilationError)
+Total execution time: 3.52 seconds
+Trace written to file /Users/dev/Library/Application Support/Epic/UnrealBuildTool/Trace.uba with size 2.2kb

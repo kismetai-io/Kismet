@@ -2,7 +2,7 @@
 //! the processes that belong to a project.
 
 use crate::project::{absolute, read_json, Project};
-use crate::platform::{processes_named, Process, ProcessId};
+use crate::platform::{crash_folders, editor_log, processes_named, Process, ProcessId};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -200,15 +200,18 @@ fn arguments(line: &str) -> Vec<String> {
     out
 }
 
-/// The newest log that describes how the editor ended: a crash report written
+/// The newest log that describes how editor `pid` ended: a crash report written
 /// since the launch, or else the editor's own log.
-pub fn crash_log(project: &Project, launched_at: f64) -> Option<PathBuf> {
+pub fn crash_log(project: &Project, launched_at: f64, pid: u32) -> Option<PathBuf> {
     let modified = |p: &Path| {
         let time = std::fs::metadata(p).ok()?.modified().ok()?;
         Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())
     };
-    let reports = std::fs::read_dir(project.saved().join("Crashes")).into_iter().flatten().flatten();
+    let folders = crash_folders(&project.saved(), project.engine_dir().ok().as_deref());
+    let reports = folders.iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten());
     let newest = reports
+        // A report whose folder names a pid is about that process only.
+        .filter(|dir| names_pid(&dir.file_name().to_string_lossy()).is_none_or(|named| named == pid))
         .flat_map(|dir| std::fs::read_dir(dir.path()).into_iter().flatten().flatten())
         .map(|file| file.path())
         .filter(|path| path.extension().is_some_and(|e| e == "log"))
@@ -216,9 +219,14 @@ pub fn crash_log(project: &Project, launched_at: f64) -> Option<PathBuf> {
         .filter(|(time, _)| *time >= launched_at)
         .max_by(|a, b| a.0.total_cmp(&b.0));
     newest.map(|(_, path)| path).or_else(|| {
-        let log = project.saved().join("Logs").join(format!("{}.log", project.name));
+        let log = editor_log(&project.saved(), &project.name);
         log.is_file().then_some(log)
     })
+}
+
+/// The pid in "CrashReport-UE-Game-pid-1234-<id>".
+fn names_pid(folder: &str) -> Option<u32> {
+    folder.split_once("-pid-")?.1.split('-').next()?.parse().ok()
 }
 
 pub fn require_lock(project: &Project, pid: u32) -> Result<Lock> {
@@ -276,6 +284,12 @@ mod tests {
         ] {
             assert!(!names_project(line, project), "{line}");
         }
+    }
+
+    #[test]
+    fn a_crash_folder_can_name_the_process_it_is_about() {
+        assert_eq!(names_pid("CrashReport-UE-MacProbe-pid-48272-AC8F8A2C984D38FF4173649B5F5ECD48"), Some(48272));
+        assert_eq!(names_pid("UECC-Windows-0A1B2C3D4E5F"), None);
     }
 
     #[test]

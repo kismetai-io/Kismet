@@ -83,13 +83,15 @@ fn watch(project: &Project, store: &Store, editor: Process, job: Option<Job>) ->
     editor.wait(None);
     let event = record_exit(project, store, editor.id, Some(editor.exit_code()))?;
     if let Some(job) = job {
-        end_children(&job, event);
+        // A later command that accepted the crash, or started the next editor.
+        let moved_on = || store.read().is_ok_and(|r| r.state != crate::machine::State::Crashed || r.editor != Some(editor.id));
+        end_children(&job, event, moved_on);
     }
     if event == Some(Event::ExitedUnexpectedly) {
         // The crash report can appear after the process is gone.
         store.update(|r| {
             if r.editor == Some(editor.id) {
-                r.crash_log = crash_log(project, r.launched_at);
+                r.crash_log = crash_log(project, r.launched_at, editor.id.pid);
             }
         })?;
     }
@@ -109,7 +111,7 @@ pub fn record_exit(project: &Project, store: &Store, editor: ProcessId, exit_cod
         _ => format!("the editor ended unexpectedly ({code})"),
     };
     let crashed = event == Event::ExitedUnexpectedly;
-    let log = if crashed { crash_log(project, record.launched_at) } else { None };
+    let log = if crashed { crash_log(project, record.launched_at, editor.pid) } else { None };
     let applied = store.apply_if(|r| r.editor == Some(editor) && is_live(r.state), event, &reason, |r| {
         r.quit_requested = false;
         r.crash_log = log;
@@ -130,8 +132,9 @@ fn is_live(state: crate::machine::State) -> bool {
 }
 
 /// Ends what the editor left running. The crash reporter gets time to write its
-/// report first; everything else goes at once after a crash.
-fn end_children(job: &Job, event: Option<Event>) {
+/// report first; everything else goes at once after a crash. Where the reporter
+/// stands in the way of the next editor, it goes as soon as someone moves on.
+fn end_children(job: &Job, event: Option<Event>, moved_on: impl Fn() -> bool) {
     let crashed = event == Some(Event::ExitedUnexpectedly);
     let deadline = Instant::now() + if crashed { CRASH_REPORT_TIME } else { CLEAN_EXIT_TIME };
     loop {
@@ -142,6 +145,7 @@ fn end_children(job: &Job, event: Option<Event>) {
             others.iter().for_each(|pid| platform::kill(*pid, 1));
         }
         let done = if crashed { reporting.is_empty() } else { members.is_empty() };
+        let done = done || (crashed && platform::CRASH_REPORTER_HOLDS_PORT && moved_on());
         if done || Instant::now() >= deadline {
             break;
         }

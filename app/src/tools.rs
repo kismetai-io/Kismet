@@ -9,7 +9,7 @@ use crate::machine::State;
 use crate::monitor;
 use crate::output::Sink;
 use crate::project::Project;
-use crate::platform::ProcessId;
+use crate::platform::{self, ProcessId};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -63,7 +63,9 @@ pub fn specs() -> Value {
             "input_schema": { "type": "object", "properties": properties, "required": required } })
     };
     let path = json!({ "type": "string", "description": "Path relative to the project folder, such as Source/MyGame/MyActor.cpp" });
-    json!([
+    let build = "Compile the project's C++ with Unreal Build Tool while the editor is closed. Compiler errors come back with file and line. If the editor is running, use restart_editor";
+    let patch = platform::NO_LIVE_CODING.is_none();
+    let all = json!([
         tool("read_file", false, "Read a text file of the project, with line numbers.", json!({
             "path": path,
             "offset": { "type": "integer", "description": "First line, counted from 1" },
@@ -81,7 +83,7 @@ pub fn specs() -> Value {
         tool("write_file", true, "Create a source or config file, or replace all of it. Use edit_file to change part of a file.", json!({
             "path": path, "content": { "type": "string" },
         }), &["path", "content"]),
-        tool("build_project", true, "Compile the project's C++ with Unreal Build Tool while the editor is closed. Compiler errors come back with file and line. If the editor is running, use restart_editor or patch_editor.", json!({}), &[]),
+        tool("build_project", true, &format!("{build}{}.", if patch { " or patch_editor" } else { "" }), json!({}), &[]),
         tool("restart_editor", true, "Quit the editor, build the project, and start the editor again. Also starts an editor that is closed or has crashed. If the build fails, the editor stays closed and the compiler errors come back. Needed after changes to headers, UPROPERTY, UFUNCTION, constructors or modules.", json!({
             "save": { "type": "boolean", "description": "Save unsaved assets first. Without it a restart with unsaved assets is refused" },
         }), &[]),
@@ -90,10 +92,25 @@ pub fn specs() -> Value {
             "filter": { "type": "string", "description": "Test name or prefix, such as MyGame.Inventory" },
         }), &["filter"]),
         tool("editor_status", false, "State of the Unreal editor: Down, Building, Launching, Ready or Crashed.", json!({}), &[]),
-    ])
+    ]);
+    // A tool that cannot work here is not offered.
+    all.as_array().into_iter().flatten().filter(|tool| patch || tool["name"] != "patch_editor").cloned().collect()
 }
 
-pub const INSTRUCTIONS: &str = "\
+const PATCH_RULE: &str = "Use patch_editor for a change inside function bodies while the editor \
+runs. Use restart_editor for everything else. Use build_project when the editor is closed.";
+const RESTART_RULE: &str = "Use restart_editor while the editor runs, and build_project when it is closed. \
+This system has no Live Coding, so a running editor cannot take a C++ change without a restart.";
+
+/// What the model is told about these tools.
+pub fn instructions() -> String {
+    match platform::NO_LIVE_CODING {
+        None => INSTRUCTIONS.to_string(),
+        Some(_) => INSTRUCTIONS.replace(PATCH_RULE, RESTART_RULE),
+    }
+}
+
+const INSTRUCTIONS: &str = "\
 ## Working on the C++ project
 
 You run outside the Unreal Editor, in the Kismet desktop app. Besides the Blueprint tools described above \
@@ -334,6 +351,25 @@ mod tests {
 
     fn tools(project: &Project) -> Tools {
         Tools::new(project, Vec::new(), Arc::new(|_| ())).unwrap()
+    }
+
+    #[test]
+    fn the_patch_tool_is_offered_only_where_live_coding_exists() {
+        assert!(INSTRUCTIONS.contains(PATCH_RULE));
+        let names: Vec<String> = specs().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        let text = specs().to_string() + &instructions();
+        let offered = platform::NO_LIVE_CODING.is_none();
+        assert_eq!(names.len(), if offered { 9 } else { 8 }, "{names:?}");
+        assert_eq!(names.iter().any(|n| n == "patch_editor"), offered);
+        assert_eq!(text.contains("patch_editor"), offered, "{text}");
+        assert_eq!(instructions() == INSTRUCTIONS, offered);
+        if let Some(why) = platform::NO_LIVE_CODING {
+            let (project, dir) = project("patch");
+            let reply = tools(&project).call("app", "patch_editor", &json!({}), &Cancel::default());
+            assert_eq!(reply.error_code.as_deref(), Some("PATCH_FAILED"));
+            assert!(reply.text.contains(why), "{}", reply.text);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
