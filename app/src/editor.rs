@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 use std::time::Duration;
 
 pub struct Lock {
@@ -168,7 +168,8 @@ pub fn find_editors(project: &Project) -> Vec<ProcessId> {
 /// path must be this file; a relative one is matched by name, since the
 /// directory it is relative to is unknown.
 fn names_project(command_line: &str, uproject: &Path) -> bool {
-    let normal = |p: &str| p.replace('/', "\\").to_lowercase();
+    // One separator: '\\' on Windows, where '/' means the same; '/' elsewhere.
+    let normal = |p: &str| p.replace('/', MAIN_SEPARATOR_STR).to_lowercase();
     let wanted = normal(&uproject.to_string_lossy());
     let file = uproject.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     arguments(command_line).iter().map(|a| normal(a)).any(|a| {
@@ -181,7 +182,7 @@ fn names_project(command_line: &str, uproject: &Path) -> bool {
             // Through a junction or a short name the text differs and the file is the same.
             return path == wanted || absolute(Path::new(path)).is_ok_and(|p| normal(&p.to_string_lossy()) == wanted);
         }
-        path.rsplit('\\').next() == Some(&file)
+        path.rsplit(MAIN_SEPARATOR).next() == Some(&file)
     })
 }
 
@@ -232,6 +233,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn finds_the_project_in_real_command_lines() {
         let project = Path::new(r"C:\repos\Dev\Dev.uproject");
         for line in [
@@ -247,6 +249,30 @@ mod tests {
             r#"UnrealEditor.exe C:\repos\Dev\NotDev.uproject"#,
             r#"UnrealEditor.exe -log=C:\repos\Dev\Dev.uproject.log"#,
             "UnrealEditor.exe",
+        ] {
+            assert!(!names_project(line, project), "{line}");
+        }
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn finds_the_project_in_real_command_lines() {
+        let project = Path::new("/Users/dev/repos/Dev/Dev.uproject");
+        let editor = "/Users/Shared/Epic Games/UE_5.8/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor";
+        for line in [
+            format!(r#""{editor}" /Users/dev/repos/Dev/Dev.uproject"#),
+            format!(r#""{editor}" "/Users/dev/repos/Dev/Dev.uproject" -unattended"#),
+            "UnrealEditor ../Dev/Dev.uproject".into(),
+            "UnrealEditor -project=/Users/dev/repos/Dev/Dev.uproject".into(),
+        ] {
+            assert!(names_project(&line, project), "{line}");
+        }
+        for line in [
+            "UnrealEditor /Users/dev/other/Dev.uproject",
+            "UnrealEditor /Users/dev/repos/Dev/NotDev.uproject",
+            "UnrealEditor -log=/Users/dev/repos/Dev/Dev.uproject.log",
+            r"UnrealEditor C:\repos\Dev\Dev.uproject",
+            "UnrealEditor",
         ] {
             assert!(!names_project(line, project), "{line}");
         }

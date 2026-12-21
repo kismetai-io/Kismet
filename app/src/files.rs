@@ -276,19 +276,21 @@ mod tests {
     fn paths_outside_the_project_are_refused() {
         let (files, base) = project("outside");
         let absolute_path = base.join("Outside/secret.txt").display().to_string();
-        let sibling = format!(r"{}\ProjectB\x.cpp", base.display());
-        for path in [
-            "../Outside/secret.txt",
+        let sibling = base.join("ProjectB").join("x.cpp").display().to_string();
+        let mut paths = vec!["../Outside/secret.txt", "Nope/../../Outside/secret.txt", absolute_path.as_str(), sibling.as_str()];
+        // Forms that only Windows reads as paths. Elsewhere they name files in the project.
+        #[cfg(windows)]
+        paths.extend([
             r"Source\..\..\Outside\secret.txt",
-            "Nope/../../Outside/secret.txt",
-            absolute_path.as_str(),
-            sibling.as_str(),
             r"C:\Windows\win.ini",
             r"\Windows\win.ini",
             r"\\?\C:\Windows\win.ini",
             r"\\localhost\C$\Windows\win.ini",
             "C:win.ini",
-        ] {
+        ]);
+        #[cfg(not(windows))]
+        paths.extend(["/etc/hosts", "Source/../../Outside/secret.txt"]);
+        for path in paths {
             refused(files.read(path, 1, 10), "outside the project folder");
             refused(files.write(path, "x"), "outside the project folder");
             refused(files.edit(path, "secret", "x", false), "outside the project folder");
