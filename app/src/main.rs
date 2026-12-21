@@ -9,7 +9,7 @@ use kismet_core::output::{Output, Sink};
 use kismet_core::project::{absolute, Project};
 use kismet_core::store::Store;
 use kismet_core::tools::Observer;
-use kismet_core::{home, monitor, run as agent, secrets, win};
+use kismet_core::{home, monitor, platform, run as agent, secrets};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;
@@ -210,7 +210,7 @@ fn run_agent(project: &Project, store: &Store, options: &RunOptions, json: bool)
     let prompt = options.prompt.clone().unwrap_or("Continue where you stopped.".into());
     let request = agent::Request { prompt, session, read_only: options.read_only, settings };
     let cancel = Cancel::default();
-    win::on_console_stop(&cancel);
+    platform::on_console_stop(&cancel);
     let observe: Observer = if json { Arc::new(|event| println!("{event}")) } else { Arc::new(|event| print_event(&event)) };
     let end = agent::run(project, &request, &cancel, observe)?;
     let ok = end.outcome == "completed";

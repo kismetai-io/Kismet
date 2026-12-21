@@ -253,7 +253,6 @@ fn glob_regex(glob: &str) -> Result<Regex> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     /// <temp>/<name>/{Project/..., Outside/secret.txt}
     fn project(name: &str) -> (Files, PathBuf) {
@@ -302,13 +301,12 @@ mod tests {
     #[test]
     fn a_link_in_the_project_does_not_lead_out_of_it() {
         let (files, base) = project("link");
-        let link = base.join(r"Project\Source\Link");
-        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(base.join("Outside")).output().unwrap();
-        assert!(made.status.success());
+        let link = base.join("Project").join("Source").join("Link");
+        crate::platform::link_dir(&link, &base.join("Outside")).unwrap();
         refused(files.read("Source/Link/secret.txt", 1, 10), "outside the project folder");
         refused(files.write("Source/Link/new.txt", "x"), "outside the project folder");
         assert!(!files.search(Some("secret"), "", "", false).unwrap().contains("secret.txt"));
-        fs::remove_dir(link).unwrap();
+        crate::platform::remove_link_dir(&link).unwrap();
         fs::remove_dir_all(base).unwrap();
     }
 

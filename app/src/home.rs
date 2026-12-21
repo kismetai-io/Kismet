@@ -5,11 +5,11 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// %USERPROFILE%\.kismet-app, or KISMET_APP_HOME.
+/// .kismet-app in the user's home folder, or KISMET_APP_HOME.
 pub fn dir() -> Result<PathBuf> {
     Ok(match std::env::var_os("KISMET_APP_HOME") {
         Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(std::env::var_os("USERPROFILE").context("USERPROFILE is not set")?).join(".kismet-app"),
+        None => crate::platform::home_dir()?.join(".kismet-app"),
     })
 }
 

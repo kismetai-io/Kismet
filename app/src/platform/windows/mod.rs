@@ -1,11 +1,18 @@
-//! The Win32 calls the supervisor needs, behind safe functions.
+//! Windows: the Win32 calls the supervisor needs, behind safe functions, and
+//! where the engine and its toolchain are on a Windows PC.
+
+pub mod secrets;
 
 use crate::cancel::Cancel;
 use anyhow::{bail, Result};
 use std::ffi::{c_void, OsStr};
 use std::io::Error;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::fs::{self, File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -299,7 +306,14 @@ impl Job {
         Ok(process)
     }
 
-    pub fn add_child(&self, child: &std::process::Child) -> Result<()> {
+    /// Starts `command` and puts the process in the job.
+    pub fn spawn_child(&self, command: &mut Command) -> Result<Child> {
+        let child = command.spawn()?;
+        self.add_child(&child)?;
+        Ok(child)
+    }
+
+    fn add_child(&self, child: &Child) -> Result<()> {
         use std::os::windows::io::AsRawHandle;
         if unsafe { AssignProcessToJobObject(self.0 .0, child.as_raw_handle()) } == 0 {
             bail!("AssignProcessToJobObject: {}", Error::last_os_error());
@@ -372,7 +386,7 @@ impl Drop for MutexGuard {
 }
 
 /// Holds a named mutex. A holder that died counts as released.
-pub fn lock_mutex(name: &str, timeout: Duration) -> Result<Option<MutexGuard>> {
+fn lock_mutex(name: &str, timeout: Duration) -> Result<Option<MutexGuard>> {
     unsafe {
         let raw = CreateMutexW(null(), 0, wide(name).as_ptr());
         if raw.is_null() {
@@ -387,7 +401,13 @@ pub fn lock_mutex(name: &str, timeout: Duration) -> Result<Option<MutexGuard>> {
     }
 }
 
-pub fn mutex_exists(name: &str) -> bool {
+/// A lock between processes on this PC, held until the guard is dropped or the
+/// holder dies.
+pub fn lock_named(name: &str, timeout: Duration) -> Result<Option<MutexGuard>> {
+    lock_mutex(&format!("Local\\{name}"), timeout)
+}
+
+fn mutex_exists(name: &str) -> bool {
     let raw = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(name).as_ptr()) };
     if raw.is_null() {
         // Held by an elevated process: it exists, we may not open it.
@@ -400,12 +420,12 @@ pub fn mutex_exists(name: &str) -> bool {
 // ── registry ────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
-pub enum Hive {
+enum Hive {
     CurrentUser,
     LocalMachine,
 }
 
-pub fn registry_path(hive: Hive, key: &str, value: &str) -> Option<PathBuf> {
+fn registry_path(hive: Hive, key: &str, value: &str) -> Option<PathBuf> {
     let hive = match hive {
         Hive::CurrentUser => HKEY_CURRENT_USER,
         Hive::LocalMachine => HKEY_LOCAL_MACHINE,
@@ -425,6 +445,169 @@ pub fn registry_path(hive: Hive, key: &str, value: &str) -> Option<PathBuf> {
     };
     let end = buffer.iter().position(|c| *c == 0)?;
     (status == ERROR_SUCCESS && end > 0).then(|| std::ffi::OsString::from_wide(&buffer[..end]).into())
+}
+
+// ── files ───────────────────────────────────────────────────────────────────
+
+/// Opens a file no other process can open until this one closes it. Windows
+/// releases it when this process ends, however it ends.
+pub fn open_exclusive(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().create(true).write(true).truncate(false).share_mode(0).open(path)
+}
+
+/// The error `open_exclusive` gives when another process has the file open.
+pub fn is_held(error: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
+/// No console of its own: nothing flashes up from the desktop app, and Ctrl+C in
+/// a terminal reaches kismet, which then ends the process in order.
+pub fn no_console(command: &mut Command) -> &mut Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW)
+}
+
+/// %USERPROFILE%.
+pub fn home_dir() -> Result<PathBuf> {
+    Ok(PathBuf::from(std::env::var_os("USERPROFILE").ok_or_else(|| anyhow::anyhow!("USERPROFILE is not set"))?))
+}
+
+// ── the engine ──────────────────────────────────────────────────────────────
+
+/// The engine's name for this platform, as in Binaries/Win64.
+pub const BINARIES: &str = "Win64";
+
+pub fn build_script(engine: &Path) -> PathBuf {
+    engine.join(r"Engine\Build\BatchFiles\Build.bat")
+}
+
+/// UBT for `target` in Development. The caller adds the project and the rest.
+pub fn build_command(engine: &Path, target: &str) -> Command {
+    let mut command = Command::new(build_script(engine));
+    command
+        .args([target, BINARIES, "Development"])
+        // English messages. It also avoids C1510 where the compiler's own
+        // language pack is not installed.
+        .env("VSLANG", "1033");
+    no_console(&mut command);
+    command
+}
+
+pub fn editor_exe(engine: &Path) -> PathBuf {
+    engine.join(r"Engine\Binaries\Win64\UnrealEditor.exe")
+}
+
+/// The editor for commandlets and tests: a console program on Windows.
+pub fn editor_cmd_exe(engine: &Path) -> PathBuf {
+    engine.join(r"Engine\Binaries\Win64\UnrealEditor-Cmd.exe")
+}
+
+/// Where an engine for `association` may be, in the order to try. Launcher
+/// engines register under HKLM per version, but not all of them do: on some
+/// machines a version exists only under HKCU `Builds`, the list for source
+/// builds. Both are checked.
+pub fn engine_candidates(association: &str, project_dir: &Path) -> Vec<PathBuf> {
+    [
+        registry_path(Hive::LocalMachine, &format!(r"SOFTWARE\EpicGames\Unreal Engine\{association}"), "InstalledDirectory"),
+        registry_path(Hive::CurrentUser, r"SOFTWARE\Epic Games\Unreal Engine\Builds", association),
+        Some(project_dir.join(association)),
+        std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(format!("Epic Games/UE_{association}"))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The mutex a Live Coding session of this engine's editor holds. UBT refuses to
+/// build while it exists, whichever project that editor has open.
+fn live_coding_mutex(engine: &Path) -> String {
+    let exe = engine.join(r"Engine\Binaries\Win64\UnrealEditor.exe");
+    format!("Global\\LiveCoding_{}", exe.to_string_lossy().replace(['/', '\\', ':'], "+"))
+}
+
+/// True while an editor of this engine has a Live Coding session.
+pub fn live_coding_active(engine: &Path) -> bool {
+    mutex_exists(&live_coding_mutex(engine))
+}
+
+// ── MSVC ────────────────────────────────────────────────────────────────────
+
+struct Toolchain {
+    msvc: Option<String>,
+    minimum: Option<String>,
+    windows_sdk: Option<String>,
+}
+
+impl Toolchain {
+    fn msvc_is_usable(&self) -> bool {
+        match (&self.msvc, &self.minimum) {
+            (Some(found), Some(minimum)) => version(found) >= version(minimum),
+            (found, _) => found.is_some(),
+        }
+    }
+}
+
+fn version(text: &str) -> Vec<u32> {
+    text.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+}
+
+fn newest(dir: &Path) -> Option<String> {
+    let names = fs::read_dir(dir).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok());
+    names.filter(|n| n.starts_with(|c: char| c.is_ascii_digit())).max_by_key(|n| version(n))
+}
+
+fn find_toolchain(engine: &Path) -> Toolchain {
+    let program_files = PathBuf::from(std::env::var_os("ProgramFiles(x86)").unwrap_or_default());
+    let installations = Command::new(program_files.join("Microsoft Visual Studio/Installer/vswhere.exe"))
+        .args(["-all", "-products", "*", "-property", "installationPath"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let msvc = installations
+        .lines()
+        .map(|dir| Path::new(dir.trim()).join(r"VC\Tools\MSVC"))
+        .filter_map(|dir| {
+            let found = newest(&dir)?;
+            // An uninstalled toolset can leave its folder behind.
+            dir.join(&found).join(r"bin\Hostx64\x64\cl.exe").is_file().then_some(found)
+        })
+        .max_by_key(|v| version(v));
+    // The engine says which compilers it accepts. The file has comments, so it
+    // is searched, not parsed.
+    let minimum = fs::read_to_string(engine.join("Engine/Config/Windows/Windows_SDK.json")).ok().and_then(|text| {
+        let rest = text.split_once("\"MinimumVisualCppVersion\"")?.1;
+        rest.split('"').nth(1).map(String::from)
+    });
+    Toolchain { msvc, minimum, windows_sdk: newest(&program_files.join(r"Windows Kits\10\Include")) }
+}
+
+/// What `attach` checks besides the engine: (name, found or what is missing).
+pub fn toolchain_checks(engine: &Path) -> Vec<(&'static str, std::result::Result<String, String>)> {
+    let tools = find_toolchain(engine);
+    let msvc = match &tools.msvc {
+        Some(v) if tools.msvc_is_usable() => Ok(v.clone()),
+        Some(v) => Err(format!("a newer MSVC: {v} is installed and this engine needs {}", tools.minimum.clone().unwrap_or_default())),
+        None => Err("the MSVC x64 toolchain (Visual Studio or Build Tools with \"Desktop development with C++\")".into()),
+    };
+    let sdk = tools.windows_sdk.map(|v| format!("SDK {v}")).ok_or("a Windows 10 or 11 SDK".into());
+    vec![("msvc", msvc), ("windows", sdk)]
+}
+
+/// Links `link` to the folder `target`, for tests of paths that lead out.
+#[cfg(test)]
+pub fn link_dir(link: &Path, target: &Path) -> std::io::Result<()> {
+    let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output()?;
+    if made.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(String::from_utf8_lossy(&made.stdout).into_owned()))
+    }
+}
+
+#[cfg(test)]
+pub fn remove_link_dir(link: &Path) -> std::io::Result<()> {
+    fs::remove_dir(link)
 }
 
 #[cfg(test)]
@@ -472,5 +655,43 @@ mod tests {
         assert!(!mutex_exists("Local\\kismet-no-such-mutex"));
         let _held = lock_mutex("Local\\kismet-test-mutex", Duration::ZERO).unwrap().unwrap();
         assert!(mutex_exists("Local\\kismet-test-mutex"));
+        let _named = lock_named("kismet-test-named", Duration::ZERO).unwrap().unwrap();
+        assert!(mutex_exists("Local\\kismet-test-named"));
+    }
+
+    #[test]
+    fn live_coding_mutex_matches_the_engine_source() {
+        assert_eq!(
+            live_coding_mutex(Path::new(r"C:\Program Files\Epic Games\UE_5.8")),
+            r"Global\LiveCoding_C++Program Files+Epic Games+UE_5.8+Engine+Binaries+Win64+UnrealEditor.exe"
+        );
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(version("14.44.35207") > version("14.38.33130"));
+        assert!(version("14.9.1") < version("14.38.0"));
+    }
+
+    #[test]
+    fn an_old_compiler_is_not_usable() {
+        let with = |msvc: Option<&str>| Toolchain {
+            msvc: msvc.map(String::from),
+            minimum: Some("14.38.33130".into()),
+            windows_sdk: None,
+        };
+        assert!(with(Some("14.44.35207")).msvc_is_usable());
+        assert!(!with(Some("14.29.30133")).msvc_is_usable());
+        assert!(!with(None).msvc_is_usable());
+    }
+
+    #[test]
+    fn an_exclusive_file_is_held_against_a_second_open() {
+        let path = std::env::temp_dir().join(format!("kismet-exclusive-{}", std::process::id()));
+        let first = open_exclusive(&path).unwrap();
+        assert!(is_held(&open_exclusive(&path).unwrap_err()));
+        drop(first);
+        drop(open_exclusive(&path).unwrap());
+        let _ = fs::remove_file(path);
     }
 }

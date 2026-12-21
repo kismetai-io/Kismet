@@ -1,6 +1,6 @@
 //! A flag that stops work from another thread.
 
-use crate::win::Job;
+use crate::platform::Job;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;

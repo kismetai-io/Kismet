@@ -2,18 +2,17 @@
 //!
 //! Several processes write it: the command the user runs, and the monitor that
 //! waits for the editor to exit. Every change is a read-modify-write under one
-//! named mutex, and every transition is also a line in events.jsonl.
+//! named lock, and every transition is also a line in events.jsonl.
 
 use crate::machine::{next, Event, State};
 use crate::project::Project;
-use crate::win::{lock_mutex, Process, ProcessId};
+use crate::platform::{self, lock_named, Process, ProcessId};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -77,7 +76,7 @@ impl Store {
         fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
         let mut hash = DefaultHasher::new();
         dir.to_string_lossy().to_lowercase().hash(&mut hash);
-        Ok(Store { dir, mutex: format!("Local\\kismet-{:016x}", hash.finish()) })
+        Ok(Store { dir, mutex: format!("kismet-{:016x}", hash.finish()) })
     }
 
     fn record_path(&self) -> PathBuf {
@@ -95,7 +94,7 @@ impl Store {
     }
 
     fn locked<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _guard = lock_mutex(&self.mutex, Duration::from_secs(10))?.context("the state file stayed locked for 10 seconds")?;
+        let _guard = lock_named(&self.mutex, Duration::from_secs(10))?.context("the state file stayed locked for 10 seconds")?;
         work()
     }
 
@@ -155,12 +154,11 @@ impl Store {
     }
 
     /// One command at a time may change the editor. Released when dropped, or by
-    /// Windows when the process ends.
+    /// the system when the process ends.
     pub fn command_lock(&self) -> Result<Option<File>> {
-        const ERROR_SHARING_VIOLATION: i32 = 32;
-        match OpenOptions::new().create(true).write(true).truncate(false).share_mode(0).open(self.dir.join("command.lock")) {
+        match platform::open_exclusive(&self.dir.join("command.lock")) {
             Ok(file) => Ok(Some(file)),
-            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(None),
+            Err(e) if platform::is_held(&e) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }

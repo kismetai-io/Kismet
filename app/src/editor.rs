@@ -2,7 +2,7 @@
 //! the processes that belong to a project.
 
 use crate::project::{absolute, read_json, Project};
-use crate::win::{processes_named, Process, ProcessId};
+use crate::platform::{processes_named, Process, ProcessId};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -199,13 +199,6 @@ fn arguments(line: &str) -> Vec<String> {
     out
 }
 
-/// The mutex a Live Coding session of this engine's editor holds. UBT refuses to
-/// build while it exists, whichever project that editor has open.
-pub fn live_coding_mutex(engine: &Path) -> String {
-    let exe = engine.join(r"Engine\Binaries\Win64\UnrealEditor.exe");
-    format!("Global\\LiveCoding_{}", exe.to_string_lossy().replace(['/', '\\', ':'], "+"))
-}
-
 /// The newest log that describes how the editor ended: a crash report written
 /// since the launch, or else the editor's own log.
 pub fn crash_log(project: &Project, launched_at: f64) -> Option<PathBuf> {
@@ -257,14 +250,6 @@ mod tests {
         ] {
             assert!(!names_project(line, project), "{line}");
         }
-    }
-
-    #[test]
-    fn live_coding_mutex_matches_the_engine_source() {
-        assert_eq!(
-            live_coding_mutex(Path::new(r"C:\Program Files\Epic Games\UE_5.8")),
-            r"Global\LiveCoding_C++Program Files+Epic Games+UE_5.8+Engine+Binaries+Win64+UnrealEditor.exe"
-        );
     }
 
     #[test]

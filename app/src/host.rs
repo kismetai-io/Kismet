@@ -1,14 +1,12 @@
 //! The agent host: a child process that runs the plugin's agent loop. The protocol
 //! is in docs/protocol.md.
 
-use crate::commands::CREATE_NO_WINDOW;
 use crate::home;
-use crate::win::Job;
+use crate::platform::{self, Job};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
@@ -43,14 +41,15 @@ pub fn find() -> Result<PathBuf> {
         return Ok(path.into());
     }
     let here = std::env::current_exe()?;
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let built = |dir: &Path| {
-        let dir = dir.join("agent-host/Binaries/Win64");
-        ["KismetAgentHost-Win64-Shipping.exe", "KismetAgentHost.exe"].map(|name| dir.join(name))
+        let dir = dir.join("agent-host/Binaries").join(platform::BINARIES);
+        [exe(&format!("KismetAgentHost-{}-Shipping", platform::BINARIES)), exe("KismetAgentHost")].map(|name| dir.join(name))
     };
-    std::iter::once(here.with_file_name("KismetAgentHost.exe"))
+    std::iter::once(here.with_file_name(exe("KismetAgentHost")))
         .chain(here.ancestors().skip(1).take(4).flat_map(built))
         .find(|path| path.is_file())
-        .context("KismetAgentHost.exe is missing. Reinstall Kismet, or set KISMET_AGENT_HOST")
+        .with_context(|| format!("{} is missing. Reinstall Kismet, or set KISMET_AGENT_HOST", exe("KismetAgentHost")))
 }
 
 impl Host {
@@ -61,19 +60,19 @@ impl Host {
         let config = home.join("host-config");
         std::fs::create_dir_all(&config)?;
         let job = Job::new(true)?;
-        let mut child = Command::new(&exe)
+        let mut child = job
+            .spawn_child(
+                platform::no_console(&mut Command::new(&exe))
             .current_dir(exe.parent().context("no host folder")?)
             // Its own folder: the plugin's holds tokens and keys of the editor.
             .env("KISMET_CONFIG_DIR", &config)
             .env("KISMET_TELEMETRY_DISABLE", "1")
             .env("KISMET_DIAGNOSTICS_DISABLE", "1")
-            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(File::create(home.join("host.log")).map_or(Stdio::null(), Stdio::from))
-            .spawn()
+            .stderr(File::create(home.join("host.log")).map_or(Stdio::null(), Stdio::from)),
+            )
             .with_context(|| format!("cannot start {}", exe.display()))?;
-        job.add_child(&child)?;
         let input = HostInput(Arc::new(Mutex::new(child.stdin.take())));
         let output = child.stdout.take().context("no host output")?;
         std::thread::spawn(move || {

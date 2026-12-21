@@ -6,14 +6,13 @@ use crate::editor::{self, Lock, Reply};
 use crate::machine::{Event, State};
 use crate::monitor;
 use crate::output::{Output, Sink};
-use crate::project::{find_toolchain, Project};
+use crate::platform::{self, Job, Process, ProcessId};
+use crate::project::Project;
 use crate::store::{now, this_process, Record, Store};
-use crate::win::{self, Job, Process, ProcessId};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -24,9 +23,6 @@ const POLL: Duration = Duration::from_millis(200);
 const ANSWER_TIME: Duration = Duration::from_secs(30);
 /// From the plugin's own shutdown to the end of the process. Normally 1 to 3 s.
 const EXIT_TIME: Duration = Duration::from_secs(60);
-/// No console of its own: nothing flashes up from the desktop app, and Ctrl+C in
-/// a terminal reaches kismet, which then ends the process in order.
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Unsaved {
@@ -72,16 +68,9 @@ impl Session {
         match self.project.engine_dir() {
             Ok(dir) => {
                 check("engine", Ok(format!("{} ({})", self.project.engine_association, dir.display())));
-                let tools = find_toolchain(&dir);
-                check("msvc", match &tools.msvc {
-                    Some(v) if tools.msvc_is_usable() => Ok(v.clone()),
-                    Some(v) => Err(format!(
-                        "a newer MSVC: {v} is installed and this engine needs {}",
-                        tools.minimum.clone().unwrap_or_default()
-                    )),
-                    None => Err("the MSVC x64 toolchain (Visual Studio or Build Tools with \"Desktop development with C++\")".into()),
-                });
-                check("windows", tools.windows_sdk.map(|v| format!("SDK {v}")).ok_or("a Windows 10 or 11 SDK".into()));
+                for (name, found) in platform::toolchain_checks(&dir) {
+                    check(name, found);
+                }
                 check("plugin", match self.project.plugin(&dir) {
                     Some(p) => Ok(format!("KismetAI {} ({})", p.version, p.descriptor.display())),
                     None => Err("the KismetAI plugin (project Plugins folder or engine Marketplace folder)".into()),
@@ -181,7 +170,7 @@ impl Session {
                         Err(_) => {
                             lines.push(format!("waiting  the editor does not answer{}", open_windows(id.pid)));
                             fields["waiting_for"] = json!(["no_answer"]);
-                            fields["windows"] = json!(win::window_titles(id.pid));
+                            fields["windows"] = json!(platform::window_titles(id.pid));
                         }
                     }
                 }
@@ -220,7 +209,7 @@ impl Session {
         if let Some(id) = editor::find_editors(&self.project).first() {
             bail!("an editor for this project runs as pid {} and holds the module DLLs. Close it, or run kismet attach", id.pid);
         }
-        if win::mutex_exists(&editor::live_coding_mutex(&engine)) {
+        if platform::live_coding_active(&engine) {
             bail!("a Live Coding session of this engine is active (maybe for another project). UBT cannot build until that editor closes");
         }
 
@@ -247,19 +236,14 @@ impl Session {
     fn run_ubt(&self, engine: &Path, target: &str) -> Result<i32> {
         // A build must not outlive the command that started it.
         let job = Arc::new(Job::new(true)?);
-        let mut child = Command::new(engine.join(r"Engine\Build\BatchFiles\Build.bat"))
-            .args([target, "Win64", "Development"])
-            .arg(format!("-Project={}", self.project.uproject.display()))
-            .arg("-WaitMutex")
-            // English messages. It also avoids C1510 where the compiler's own
-            // language pack is not installed.
-            .env("VSLANG", "1033")
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        job.add_child(&child)?;
+        let mut child = job.spawn_child(
+            platform::build_command(engine, target)
+                .arg(format!("-Project={}", self.project.uproject.display()))
+                .arg("-WaitMutex")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        )?;
         let _stop = self.cancel.end_job(&job);
 
         let mut log = File::create(self.build_log())?;
@@ -335,7 +319,7 @@ impl Session {
                 bail!("the editor was not ready after {} s and is still starting{}", timeout.as_secs(), windows());
             }
             // Nothing goes on until someone answers it, and nobody may be there.
-            let boxes = pid.map(win::message_boxes).unwrap_or_default();
+            let boxes = pid.map(platform::message_boxes).unwrap_or_default();
             if boxes.is_empty() {
                 asked = None;
             } else if asked.get_or_insert_with(Instant::now).elapsed() > ANSWER_TIME {
@@ -402,7 +386,7 @@ impl Session {
             } else if plugin_gone.get_or_insert_with(Instant::now).elapsed() > EXIT_TIME {
                 let seconds = EXIT_TIME.as_secs();
                 self.out.note(&format!("the editor had shut down but its process hung for {seconds} s, so it was ended"));
-                win::kill(id.pid, 0);
+                platform::kill(id.pid, 0);
                 editor.wait(Some(Duration::from_secs(10)));
                 break;
             }
@@ -496,7 +480,7 @@ impl Session {
         if self.store.read()?.state == State::Building {
             bail!("a build is running");
         }
-        let exe = self.project.engine_dir()?.join(r"Engine\Binaries\Win64\UnrealEditor-Cmd.exe");
+        let exe = platform::editor_cmd_exe(&self.project.engine_dir()?);
         let log = self.store.dir.join("test.log");
         let _ = std::fs::remove_file(&log);
         // Its own port and config folder. Every editor writes a new server_token
@@ -508,7 +492,9 @@ impl Session {
         let started = Instant::now();
         self.out.progress(&format!("running {filter} in a headless editor"));
         let job = Arc::new(Job::new(true)?);
-        let mut child = Command::new(&exe)
+        let mut child = job
+            .spawn_child(
+                platform::no_console(&mut Command::new(&exe))
             .arg(&self.project.uproject)
             .arg(format!("-ExecCmds=Automation RunTests {filter}"))
             .arg("-testexit=Automation Test Queue Empty")
@@ -516,13 +502,11 @@ impl Session {
             .arg(format!("-abslog={}", log.display()))
             .env("KISMET_CONFIG_DIR", &config)
             .env("KISMETAI_PORT", port.to_string())
-            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null()),
+            )
             .with_context(|| format!("cannot start {}", exe.display()))?;
-        job.add_child(&child)?;
         let _stop = self.cancel.end_job(&job);
         let code = child.wait()?.code().unwrap_or(-1);
         if self.cancel.is_set() {
@@ -576,7 +560,7 @@ fn quit_refusal(reply: &Reply) -> anyhow::Error {
 /// ". Open windows: ..." or nothing. While a dialog is open the editor cannot
 /// answer, so this is how a person learns that it waits for them.
 fn open_windows(pid: u32) -> String {
-    let titles = win::window_titles(pid);
+    let titles = platform::window_titles(pid);
     if titles.is_empty() {
         return String::new();
     }

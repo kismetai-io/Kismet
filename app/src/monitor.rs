@@ -1,12 +1,12 @@
-//! The background process that owns one editor. It starts the editor inside a job
-//! object, waits for it, and records how it ended. The commands a user runs come
+//! The background process that owns one editor. It starts the editor inside a job,
+//! waits for it, and records how it ended. The commands a user runs come
 //! and go; this is what makes an exit observed at any time.
 
 use crate::editor::{crash_log, lock_path};
 use crate::machine::{classify_exit, Event};
 use crate::project::Project;
 use crate::store::{now, this_process, Store};
-use crate::win::{self, Job, Process, ProcessId};
+use crate::platform::{self, Job, Process, ProcessId};
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -25,12 +25,12 @@ pub fn start(project: &Project, adopt: Option<ProcessId>, editor_args: &[String]
         args.push("--".into());
         args.extend_from_slice(editor_args);
     }
-    win::spawn_detached(&kismet_exe()?, &args, project.dir()).context("cannot start the background monitor")
+    platform::spawn_detached(&kismet_exe()?, &args, project.dir()).context("cannot start the background monitor")
 }
 
-/// kismet.exe: this program, or the one beside the desktop app.
+/// kismet: this program, or the one beside the desktop app.
 fn kismet_exe() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?.with_file_name("kismet.exe");
+    let exe = std::env::current_exe()?.with_file_name(format!("kismet{}", std::env::consts::EXE_SUFFIX));
     if !exe.is_file() {
         bail!("{} is missing", exe.display());
     }
@@ -56,7 +56,7 @@ pub fn run(project: &Project, store: &Store, adopt: Option<u32>, editor_args: &[
 
 fn launch(project: &Project, store: &Store, editor_args: &[String]) -> Result<()> {
     let started = (|| {
-        let exe: PathBuf = project.engine_dir()?.join(r"Engine\Binaries\Win64\UnrealEditor.exe");
+        let exe: PathBuf = platform::editor_exe(&project.engine_dir()?);
         // Not killed when this process dies: the editor can hold unsaved work, and
         // a later command adopts it again.
         let job = Job::new(false)?;
@@ -135,11 +135,11 @@ fn end_children(job: &Job, event: Option<Event>) {
     let crashed = event == Some(Event::ExitedUnexpectedly);
     let deadline = Instant::now() + if crashed { CRASH_REPORT_TIME } else { CLEAN_EXIT_TIME };
     loop {
-        let reporters: Vec<u32> = win::processes_named("CrashReportClient").into_iter().map(|(pid, _)| pid).collect();
+        let reporters: Vec<u32> = platform::processes_named("CrashReportClient").into_iter().map(|(pid, _)| pid).collect();
         let members = job.members();
         let (reporting, others): (Vec<u32>, Vec<u32>) = members.iter().partition(|pid| reporters.contains(pid));
         if crashed {
-            others.iter().for_each(|pid| win::kill(*pid, 1));
+            others.iter().for_each(|pid| platform::kill(*pid, 1));
         }
         let done = if crashed { reporting.is_empty() } else { members.is_empty() };
         if done || Instant::now() >= deadline {

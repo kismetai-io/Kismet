@@ -11,8 +11,6 @@ use crate::tools::{self, Observer, Tools};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fs::OpenOptions;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -73,14 +71,8 @@ fn expect(events: &Receiver<Option<Value>>, name: &str) -> Result<Value> {
 /// is an outcome.
 pub fn run(project: &Project, request: &Request, cancel: &Cancel, observe: Observer) -> Result<Finished> {
     let store = Store::new(project)?;
-    // Released by Windows when this process ends, however it ends.
-    let _lock = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(store.dir.join("run.lock"))
-        .context("another run is active for this project")?;
+    // Released by the system when this process ends, however it ends.
+    let _lock = crate::platform::open_exclusive(&store.dir.join("run.lock")).context("another run is active for this project")?;
 
     let tools = Arc::new(Tools::new(project, request.settings.editor_args.clone(), observe.clone())?);
     let (sender, events) = channel();
