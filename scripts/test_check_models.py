@@ -35,12 +35,13 @@ def test_compare_reports_missing_output_retired_and_new() -> None:
         {"id": "fam-2-gone", "picker": True},
         {"id": "fam-1-old", "retired": "2026-12-13"},
         {"id": "fam-1-back", "retired": "2026-12-13"},
-        {"id": "fam-1", "ids": ["fam-1-latest"]},
+        {"id": "fam-1", "ids": ["fam-1-latest"], "aliases": ["fam-1-former"]},
     ]
     live = [
         check_models.LiveModel("fam-2-pro", 1000, 32768),
         check_models.LiveModel("fam-1-back"),
         check_models.LiveModel("fam-1-latest"),
+        check_models.LiveModel("fam-1-former"),
         check_models.LiveModel("fam-2-ultra"),
     ]
     report = check_models.ProviderReport("vendor")
@@ -51,6 +52,7 @@ def test_compare_reports_missing_output_retired_and_new() -> None:
     assert not any("fam-1-old" in line for line in report.errors + report.warnings)
     assert not any("missing: fam-1 " in line for line in report.errors + report.warnings)
     assert any("fam-2-ultra" in line for line in report.info)
+    assert not any("fam-1-former" in line for line in report.info)
 
 
 def test_headers_follow_profile_auth() -> None:
