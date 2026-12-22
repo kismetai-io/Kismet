@@ -1,7 +1,12 @@
-// Drives the real window: clicks, typing and screenshots go through the debugging port of its WebView2.
-// Model calls go to tests/fake_model.py. No key, no network.
+// Drives the real window. Model calls go to tests/fake_model.py. No key, no network.
 //
-// Usage: node window_test.mjs <kismet-desktop.exe> <host .uproject> <empty work folder> [screenshot folder]
+// On Windows, clicks, typing and screenshots go through the debugging port of its WebView2, as input events.
+// On macOS, WKWebView has no such port: the app itself runs the test's scripts in its page and draws the
+// screenshots (desktop/src/debug_macos.rs). A click there is the element's own click(), and typing is an
+// insertText command, so what macOS does between the mouse and the page is not tested. The system's file
+// dialog is not driven on macOS either: that needs the Accessibility permission.
+//
+// Usage: node window_test.mjs <kismet-desktop exe> <host .uproject> <empty work folder> [screenshot folder]
 //
 // Needs Python, and a C++ project with the KismetAI plugin and no editor running. Adds KismetWindowProbe.h and
 // .cpp and assets below /Game/KismetWindowTest, and removes both at the end. Refuses to start when a key for
@@ -24,6 +29,12 @@ const source = fs.readdirSync(path.join(project, "Source"), { withFileTypes: tru
 const content = path.join(project, "Content", "KismetWindowTest");
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const failed = [];
+const WINDOWS = process.platform === "win32";
+const kismetExe = path.join(path.dirname(exe), WINDOWS ? "kismet.exe" : "kismet");
+// An editor argument to store. -warp is the software renderer, which Windows has.
+const EDITOR_ARG = WINDOWS ? "-warp" : "-nosound";
+// What the compiler says about an undeclared name: MSVC has a code for it, clang has not.
+const UNDECLARED = WINDOWS ? "C2065" : "undeclared identifier 'Undeclared42'";
 
 const freePort = () => new Promise(done => {
   const server = net.createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)); });
@@ -31,10 +42,11 @@ const freePort = () => new Promise(done => {
 
 // ── the window ───────────────────────────────────────────────────────────────
 
-let app, socket, replies, errors = [];
+let app, socket, replies, errors = [], debug;
 
 async function open() {
   const port = await freePort();
+  if (!WINDOWS) return openMac(port);
   app = spawn(exe, [], {
     stdio: "ignore",
     env: {
@@ -60,6 +72,25 @@ async function open() {
   await until("the page", () => js("document.body?.dataset.ready === 'true'"), 60);
 }
 
+async function openMac(port) {
+  app = spawn(exe, [], {
+    stdio: "ignore",
+    env: {
+      ...process.env, KISMET_APP_HOME: path.join(work, "home"), KISMET_CONFIG_DIR: path.join(work, "config"), KISMET_TELEMETRY_DISABLE: "1",
+      KISMETAI_TRANSPORT_SCRATCH_ROOT: path.join(work, "scratch"), KISMET_DESKTOP_DEBUG_PORT: String(port),
+    },
+  });
+  debug = `http://127.0.0.1:${port}`;
+  await until("the page", () => js("document.body?.dataset.ready === 'true'").catch(() => false), 60);
+  await js(`(() => { window.pageErrors = []; addEventListener("error", e => pageErrors.push(e.message));
+    addEventListener("unhandledrejection", e => pageErrors.push(String(e.reason?.stack ?? e.reason))); return 0; })()`);
+}
+
+/** Before the page goes away: on macOS its errors are kept in the page. */
+async function collectErrors() {
+  if (!WINDOWS) errors.push(...await js("window.pageErrors.splice(0)"));
+}
+
 let next = 0;
 function cdp(method, params = {}) {
   return new Promise((done, fail) => {
@@ -70,6 +101,11 @@ function cdp(method, params = {}) {
 }
 
 async function js(expression) {
+  if (!WINDOWS) {
+    const answer = await fetch(`${debug}/eval`, { method: "POST", body: expression }).then(r => r.json());
+    if (answer.error) throw new Error(answer.error);
+    return answer.value;
+  }
   const { result, exceptionDetails } = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
   if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
   return result.value;
@@ -95,13 +131,15 @@ async function click(selector) {
     const hit = document.elementFromPoint(x, y);
     return hit && (e.contains(hit) || hit.contains(e)) ? { x, y } : null;
   })()`), 10);
+  if (!WINDOWS) return js(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.focus(); e.click(); return 0; })()`);
   for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
 }
 
 async function type(selector, text) {
   await click(selector);
   await js("document.activeElement.select?.()");
-  if (text) await cdp("Input.insertText", { text });
+  if (text && !WINDOWS) await js(`document.execCommand("insertText", false, ${JSON.stringify(text)})`);
+  else if (text) await cdp("Input.insertText", { text });
   else await js("document.activeElement.value = ''");
 }
 
@@ -110,6 +148,11 @@ const visible = selector => js(`Boolean(document.querySelector(${JSON.stringify(
 const state = wanted => until(`editor state ${wanted}`, async () => (await text("#editor-state")) === `Editor: ${wanted}`, 900);
 
 async function shot(name) {
+  if (!WINDOWS) {
+    const png = Buffer.from(await fetch(`${debug}/shot`).then(r => r.arrayBuffer()));
+    if (!png.length) throw new Error("the window gave no screenshot");
+    return fs.writeFileSync(path.join(shots, `${name}.png`), png);
+  }
   const { data } = await cdp("Page.captureScreenshot", { format: "png" });
   fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from(data, "base64"));
 }
@@ -155,7 +198,7 @@ async function step(name, work) {
 
 // ── the test ─────────────────────────────────────────────────────────────────
 
-const server = spawn("python", [path.join(path.dirname(fileURLToPath(import.meta.url)), "../../tests/fake_model.py"), "0", path.join(work, "requests.jsonl")]);
+const server = spawn(WINDOWS ? "python" : "python3", [path.join(path.dirname(fileURLToPath(import.meta.url)), "../../tests/fake_model.py"), "0", path.join(work, "requests.jsonl")]);
 const base = `http://${(await new Promise(done => server.stdout.once("data", done))).toString().trim().split(" ").at(-1)}`;
 
 const HEADER = `#pragma once
@@ -184,7 +227,7 @@ const OK = String.raw`"success":\s*true`;
 let keyStored = false;
 try {
   // After a failed build an editor starts with a message box about missing modules.
-  execFileSync(path.join(path.dirname(exe), "kismet.exe"), ["--project", uproject, "build"],
+  execFileSync(kismetExe, ["--project", uproject, "build"],
     { env: { ...process.env, KISMET_APP_HOME: path.join(work, "home") }, stdio: "ignore" });
   await open();
 
@@ -195,7 +238,10 @@ try {
     await until("an error", () => visible("#attach-error"), 20);
   });
 
-  await step("Browse takes a file from the Windows dialog", async () => {
+  if (!WINDOWS) {
+    console.log("SKIP Browse takes a file from the system's dialog: not driven on macOS");
+    await type("#attach-path", uproject);
+  } else await step("Browse takes a file from the Windows dialog", async () => {
     await click("#attach-browse");
     const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "pick_file.ps1");
     execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, String(app.pid), uproject], { stdio: ["ignore", "ignore", "pipe"] });
@@ -218,13 +264,13 @@ try {
     expect(!await visible("#delete-key"), "a key is stored already, so this test will not run");
     keyStored = true;
     await js("document.querySelector('#settings-dialog button[value=cancel]').click()");
-    await configure({ base: `${base}/ok`, key: KEY, args: "-warp" });
+    await configure({ base: `${base}/ok`, key: KEY, args: EDITOR_ARG });
     await shot("2-settings");
     await saveSettings();
     await click("#open-settings");
     await until("the stored key", () => visible("#delete-key"), 10);
     expect(await js("document.querySelector('#set-key').value") === "", "the window got the key back");
-    expect(await js("document.querySelector('#set-args').value") === "-warp", "the editor arguments are gone");
+    expect(await js("document.querySelector('#set-args').value") === EDITOR_ARG, "the editor arguments are gone");
     await saveSettings();
   });
 
@@ -241,14 +287,14 @@ try {
       { say: "I'll add the class, then restart the editor so that Blueprints can use it.", tool: "write_file", input: { path: `${source}.h`, content: HEADER } },
       { tool: "write_file", input: { path: `${source}.cpp`, content: SOURCE }, expect: "created" },
       { tool: "restart_editor", expect: "created" },
-      { tool: "edit_file", input: { path: `${source}.cpp`, old_text: "Undeclared42", new_text: "42" }, expect: "C2065" },
+      { tool: "edit_file", input: { path: `${source}.cpp`, old_text: "Undeclared42", new_text: "42" }, expect: UNDECLARED },
       { tool: "restart_editor", expect: "edited" },
       { tool: "create_asset", input: { asset_type: "Blueprint", name: "BP_Probe", path: "/Game/KismetWindowTest", parent_class: "KismetWindowProbe" }, expect: OK },
       { tool: "manage_asset", input: { action: "save", asset_path: "/Game/KismetWindowTest/BP_Probe" }, expect: OK },
       { text: "Done. The class compiles, the editor is back, and BP_Probe is a saved Blueprint of it.", expect: "Saved '" }]);
     await until("the diagnostic", () => visible(".diagnostics .error"), 300);
     const diagnostic = await text(".diagnostics .error");
-    expect(diagnostic.includes(`${source}.cpp(5)`) && diagnostic.includes("C2065"), diagnostic);
+    expect(diagnostic.includes(`${source}.cpp(5)`) && diagnostic.includes(UNDECLARED), diagnostic);
     await state("Building");
     await shot("3-run-building");
     await runEnds();
@@ -275,6 +321,7 @@ try {
   });
 
   await step("a stored session opens and goes on, after the app was closed", async () => {
+    await collectErrors();
     app.kill();
     await sleep(1000);
     await open();
@@ -282,7 +329,7 @@ try {
     await state("Ready"); // The editor outlived the app.
     await click("#sessions button");
     await until("the stored rows", () => js("document.querySelectorAll('.row.tool').length === 7"), 10);
-    expect((await text(".diagnostics .error")).includes("C2065"), "the stored diagnostic is gone");
+    expect((await text(".diagnostics .error")).includes(UNDECLARED), "the stored diagnostic is gone");
     await send("Is the Blueprint still there?", [
       { tool: "search_assets", input: { query: "BP_Probe" } }, { text: "Yes, $1 is there.", expect: "(BP_Probe)" }]);
     await runEnds(60);
@@ -300,8 +347,9 @@ try {
     await click("#new-session");
     await send("Say something.", [{ text: "This answer arrives whole on the second attempt." }]);
     // Every text that was ever on screen.
-    await js(`window.seen = new Set(); window.watch = setInterval(() =>
-      document.querySelectorAll(".row.assistant").forEach(r => window.seen.add(r.innerText)), 5); 0`);
+    // One expression: the macOS side takes nothing else.
+    await js(`(() => { window.seen = new Set(); window.watch = setInterval(() =>
+      document.querySelectorAll(".row.assistant").forEach(r => window.seen.add(r.innerText)), 5); return 0; })()`);
     await runEnds(60);
     const rows = await js("[...document.querySelectorAll('.row.assistant')].map(r => r.innerText)");
     expect(rows.length === 1 && rows[0] === "This answer arrives whole on the second attempt.", JSON.stringify(rows));
@@ -335,14 +383,15 @@ try {
     keyStored = false;
   });
 
-  await step("the page had no errors", async () => expect(!errors.length, errors.join("\n")));
+  await step("the page had no errors", async () => { await collectErrors(); expect(!errors.length, errors.join("\n")); });
 } catch (error) {
   if (!failed.length) { failed.push("start"); console.log(`FAIL start: ${error.message}`); }
 }
 
 if (keyStored) {
   // Only after a failure: the test stored it, so the test removes it.
-  try { execFileSync("cmdkey", ["/delete:KismetApp/anthropic"], { stdio: "ignore" }); } catch { /* it was not stored yet */ }
+  const remove = WINDOWS ? ["cmdkey", ["/delete:KismetApp/anthropic"]] : ["security", ["delete-generic-password", "-s", "KismetApp", "-a", "anthropic"]];
+  try { execFileSync(...remove, { stdio: "ignore" }); } catch { /* it was not stored yet */ }
 }
 app?.kill();
 server.kill();
@@ -350,7 +399,7 @@ await sleep(1000);
 if (failed.length) {
   // The editor that this test started may still be there.
   const env = { ...process.env, KISMET_APP_HOME: path.join(work, "home"), KISMET_CONFIG_DIR: path.join(work, "config") };
-  try { execFileSync(path.join(path.dirname(exe), "kismet.exe"), ["quit", "--discard"], { env, stdio: "ignore" }); } catch { /* it is not Ready */ }
+  try { execFileSync(kismetExe, ["quit", "--discard"], { env, stdio: "ignore" }); } catch { /* it is not Ready */ }
 }
 for (const extension of [".h", ".cpp"]) fs.rmSync(path.join(project, source + extension), { force: true });
 fs.rmSync(content, { recursive: true, force: true });

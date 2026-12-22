@@ -57,3 +57,13 @@ jobs:
 
       - name: Window logic
         run: node --test desktop/test/model.test.mjs
+
+      # The tests that need an editor do not run here. This keeps them loadable on both systems.
+      - name: Test scripts parse
+        run: |
+          node --check desktop/test/window_test.mjs
+          python -m py_compile tests/run_test.py tests/fake_model.py tests/standin_host.py agent-host/host_test.py
+
+      - name: Shell scripts parse
+        if: runner.os == 'macOS'
+        run: sh -n desktop/installer.sh && sh -n agent-host/setup.sh

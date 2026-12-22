@@ -19,6 +19,11 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
+#[cfg(target_os = "macos")]
+mod debug_macos;
+#[cfg(target_os = "macos")]
+mod macos;
+
 const PROVIDERS: &str = include_str!("../../../KismetAI/Config/providers.json");
 const MODELS: &str = include_str!("../../../KismetAI/Config/models.json");
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -185,7 +190,7 @@ fn get_settings() -> Answer<Value> {
             let id = p["id"].as_str().unwrap_or_default();
             json!({
                 "id": id, "name": p["display_name"], "option": p["option"], "base_url": p["base_url"],
-                "local": p["local"] == true, "has_key": secrets::load(id).is_some(),
+                "local": p["local"] == true, "has_key": secrets::stored(id),
             })
         })
         .collect();
@@ -193,7 +198,7 @@ fn get_settings() -> Answer<Value> {
         .filter(|m| m["picker"] == true)
         .map(|m| json!({ "id": m["id"], "name": m["display_name"], "provider": m["provider"] }))
         .collect();
-    Ok(json!({ "settings": Settings::load(), "providers": providers, "models": models }))
+    Ok(json!({ "settings": Settings::load(), "providers": providers, "models": models, "key_store": secrets::STORE }))
 }
 
 fn list(value: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
@@ -250,7 +255,8 @@ async fn editor_now() -> Answer<Value> {
 fn open_window(app: &tauri::App) -> tauri::Result<()> {
     let config = &app.config().app.windows[0];
     let mut window = WebviewWindowBuilder::from_config(app.handle(), config)?;
-    // For test/window_test.mjs. WebView2 itself listens on 127.0.0.1 only.
+    // For test/window_test.mjs. WebView2 itself listens on 127.0.0.1 only. WKWebView
+    // has no such port: on macOS the app serves the test itself, below.
     let port = std::env::var("KISMET_DESKTOP_DEBUG_PORT").ok().and_then(|p| p.parse::<u16>().ok());
     if let Some(port) = port {
         // This replaces Tauri's own arguments, so they are repeated.
@@ -258,10 +264,18 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port={port}"
         ));
     }
-    window.build().map(|_| ())
+    let window = window.build()?;
+    #[cfg(target_os = "macos")]
+    if let Some(port) = port {
+        debug_macos::serve(window, port);
+    }
+    let _ = window;
+    Ok(())
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    macos::keep_typed_text();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(App::default())

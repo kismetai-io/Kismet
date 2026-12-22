@@ -20,8 +20,8 @@ done on a Mac: Apple M3 Pro, 18 GB, macOS 27.2.1, Xcode 16.4, UE 5.8.4 from the 
 |---|---|
 | 1. Platform layer | Done. Verified on Windows, and on this Mac |
 | 2. Supervisor on macOS | Done and verified on a real editor, with the limits below |
-| 3. Agent host on macOS | In progress |
-| 4. `kismet run` on macOS | Not started |
+| 3. Agent host on macOS | **Stopped: it cannot be built on this Mac.** The source was made portable and has never been compiled on a Mac |
+| 4. `kismet run` on macOS | The app's side is done and verified, with a stand-in for the host. Not verified with the real host |
 | 5. Desktop app on macOS | Not started. It compiles for macOS |
 | 6. Both systems | CI job exists (`.github/workflows/app.yml`). Scripts and README not done |
 
@@ -52,13 +52,13 @@ The test project is a small C++ project with this branch's plugin copied into `P
 
 | Check | Result |
 |---|---|
-| `cargo test --workspace` | First run: 40 of 41, see "Failed" below. Now 56 of 56, and 30 runs in a row without a failure |
+| `cargo test --workspace` | First run: 40 of 41, see "Failed" below. Now 58 of 58, and 200 runs in a row without a failure |
 | clippy, macOS (workspace) and Windows (core crate, cross-checked from the Mac) | clean |
 | `attach` | Engine from the launcher's list, Xcode 16.4 in the range the engine accepts (15.2 to 27.9), clang, plugin, target |
 | `build` | 2.9 s with nothing to do, 6.3 s after a one-line change. A clean build of project and plugin took 294 s |
 | Compile, link and header tool errors | Reported with file and line from real output; the fixtures are that output |
 | `launch` | Ready after 72 s the first time, 20 to 23 s after that |
-| `restart`, 10 times in a row, each after a one-line `.cpp` change | 10 of 10 end in Ready with the new value in the editor's log. Times below |
+| `restart`, 10 times in a row, each after a one-line `.cpp` change | 10 of 10 end in Ready with the new value in the editor's log, in two series. Times below |
 | `quit` | 2.8 to 3.8 s, exit code 0, lockfile gone |
 | Editor killed (`SIGKILL`) | Crashed recorded 0.1 to 0.2 s after the kill, exit code 137 |
 | Fatal error in the editor | Crashed 1.5 to 1.8 s after the trigger, exit code 1, with the log of the engine's crash report |
@@ -72,10 +72,53 @@ The test project is a small C++ project with this branch's plugin copied into `P
 
 | | Median | Min | Max |
 |---|---|---|---|
-| Quit, until the process is gone | 3.7 | 2.8 | 3.8 |
-| Build | 6.3 | 6.2 | 6.4 |
-| Launch, until ready | 22.3 | 20.8 | 22.8 |
-| **Total** | **32.1** | **30.8** | **32.5** |
+| Quit, until the process is gone | 3.3 | 2.4 | 4.2 |
+| Build | 6.3 | 6.1 | 6.6 |
+| Launch, until ready | 22.4 | 20.4 | 22.7 |
+| **Total** | **32.1** | **30.5** | **32.3** |
+
+Windows, for comparison (docs/spikes.md): quit 3.8, build 6.0, launch 12.4, total 22.4.
+
+### The agent host on macOS (milestone 3)
+
+`Build.sh KismetAgentHost Mac Shipping` on UE 5.8.4 from the launcher fails after 2 seconds, before it compiles anything:
+
+```
+Targets with a unique build environment cannot be built with an installed engine.
+Result: Failed (RulesError)
+```
+
+This Mac has no engine built from source (`Install.ini` lists none), so the milestone stopped here, as the brief says.
+Nothing of it is verified: not the build, not `host_test.py`, not the size, the start time, curl, streaming, cancel or resume.
+
+Done without a compiler, so that a Mac with a source engine can start: `AppLink.cpp` and `Main.cpp` keep their Windows
+calls inside `#if PLATFORM_WINDOWS` and get POSIX ones beside them (`dup`, `write`, `_exit`, and `SIGPIPE` ignored so that a
+write to a dead app fails and does not end the host), and `agent-host/setup.sh` makes the links that `setup.ps1` makes.
+
+### `kismet run` on macOS (milestone 4)
+
+`tests/run_test.py` runs on both systems. What differs is in one block at its top: how a process is listed, how a run is
+cancelled (Ctrl+Break, or `SIGINT`), how the editor is killed, and what the compiler calls an undeclared name (`C2065`
+from MSVC; clang gives no code, so the macOS case checks the message, the file and the line).
+
+Without the agent host the run has nothing to talk to, so the suite was run with `tests/standin_host.py` in its place: a
+Python program that speaks the host's protocol and runs a plain agent loop against the fake model. **It is not the host
+and shares no code with it.** What these results cover is the app's side: the protocol as the app speaks it, the app's
+tools, the supervisor inside a run, cancel and resume. What they do not cover is everything the runtime does.
+
+| Case, on macOS with the stand-in | Result |
+|---|---|
+| Compile error goes back as diagnostics, an editor tool says the editor is Down | pass, 14 s |
+| Edit C++, build, restart, use the new class from an editor tool, in one run | pass, 52 s |
+| Editor killed in mid-run, the run goes on and brings it back | pass, 33 s |
+| Cancel stops a streaming answer | pass, 0.07 s |
+| Cancel stops a build, no compiler and no Building state left | pass, 0.09 s |
+| App killed during a build, `--resume` continues the session, no host left | pass, 10 s |
+| Paths outside the project, a busy project, an unknown session | pass |
+| A refused key | pass |
+| The key is in no file and no output | pass |
+
+There are no Live Coding cases in this suite on either system.
 
 ### How macOS differs, and what was built for it
 
@@ -93,6 +136,13 @@ The test project is a small C++ project with this branch's plugin copied into `P
   what its members start, by looking at the process table five times a second, and it finds the crash reporter by the crash
   folder in its command line. The Zen server, its crash handler and the trace server are left alone by name: all editors
   share them, and they end by themselves. This answers decision 3: a process group was not enough.
+- **A pid is reused at once.** macOS gives a pid that has just become free to the next process. The first version of the
+  job ended "the group" by its number, and a finished job could so end a stranger that got the number: it killed the
+  processes of other tests about once in 60 runs of the suite. A member is now known by pid and start time, the group
+  counts as the job's only while a known process is in it, and the guard is retired when nothing of the job is left.
+- **Processes are started one at a time.** macOS has no `pipe2`, so a pipe is open in every process that is forked
+  in the moment between its making and its marking. Such a process kept a guard's pipe open, and the guard never saw its
+  owner end. Every start in the macOS layer now takes one lock.
 - **A job that must end with kismet has a guard.** A process group survives its owner. A `kill_on_close` job starts a small
   `/bin/sh` that waits on a pipe from kismet and ends the group when the pipe closes. Builds, test editors and the agent
   host use it.
@@ -112,6 +162,12 @@ The test project is a small C++ project with this branch's plugin copied into `P
 
 ### Failed, and what was done
 
+- **Two more tests failed now and then** (about 1 run in 60, and only with the whole suite running): a job's fresh process
+  was killed at once, or a guard did not end its group. Both were real faults in the macOS job, see "A pid is reused at
+  once" and "Processes are started one at a time" above. After the fixes: 0 failures in 200 runs of the suite. The tests were
+  not weakened; one got a second half, and one was added.
+- **CI failed on the push of milestone 2**, macOS job, lint: the runner's Rust (1.100) has a clippy rule that the Rust
+  on this Mac (1.95) did not have. Fixed, and this Mac now has the runner's version.
 - **One Rust test failed on the first run here**, about one run in five: a file lock that had just been released still read
   as held. `flock` belongs to the open file, and a child that another thread forked shares it until its `exec`. A lock is
   now believed to be held only after 100 ms. The test is unchanged.

@@ -6,7 +6,7 @@ const $ = id => document.getElementById(id);
 let chat = conversation();
 let editor = { state: null };
 let editorBusy = false;
-let choices = { settings: {}, providers: [], models: [] };
+let choices = { settings: {}, providers: [], models: [], key_store: "" };
 
 /** Text is always set as text, never as HTML: much of it comes from a model. */
 function element(tag, className, text) {
@@ -40,7 +40,7 @@ function drawRow(row) {
     const list = element("ul", "diagnostics");
     for (const d of row.diagnostics) {
       const item = element("li", d.severity);
-      item.append(element("code", "", place(d)), ` ${d.severity} ${d.code ?? ""}: ${d.message}`);
+      item.append(element("code", "", place(d)), ` ${d.severity}${d.code ? ` ${d.code}` : ""}: ${d.message}`);
       list.append(item);
     }
     node.append(list);
@@ -70,8 +70,17 @@ function drawChat() {
   $("new-session").disabled = chat.running;
 }
 
-let frame = 0;
-const redraw = () => { frame ||= requestAnimationFrame(() => { frame = 0; drawChat(); }); };
+// A web view draws no frames while its window is covered or minimised (WKWebView stops them at once),
+// so a hidden page draws from a timer. The conversation is then up to date when the window comes back.
+let waiting = false;
+const draw = () => { if (waiting) { waiting = false; drawChat(); } };
+const redraw = () => {
+  if (waiting) return;
+  waiting = true;
+  if (document.hidden) setTimeout(draw);
+  else requestAnimationFrame(draw);
+};
+document.addEventListener("visibilitychange", draw);
 
 // ── editor and notices ───────────────────────────────────────────────────────
 
@@ -193,8 +202,10 @@ function showProvider() {
     return option;
   }));
   $("set-key").value = "";
-  $("key-state").textContent = provider?.has_key ? "A key is stored in Windows Credential Manager. Leave this empty to keep it."
-    : provider?.local ? "A local server needs no key." : "Stored in Windows Credential Manager, not in a file.";
+  // "Windows Credential Manager", or "the macOS Keychain".
+  const store = choices.key_store;
+  $("key-state").textContent = provider?.has_key ? `A key is stored in ${store}. Leave this empty to keep it.`
+    : provider?.local ? "A local server needs no key." : `Stored in ${store}, not in a file.`;
   $("delete-key").hidden = !provider?.has_key;
   $("set-base").placeholder = provider?.base_url ?? "";
 }

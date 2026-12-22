@@ -8,6 +8,9 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
 use windows_sys::Win32::Security::Credentials::*;
 
+/// What a person calls the place the keys are in.
+pub const STORE: &str = "Windows Credential Manager";
+
 fn target(provider: &str) -> Vec<u16> {
     wide(format!("KismetApp/{provider}"))
 }
@@ -45,6 +48,11 @@ pub fn load(provider: &str) -> Option<String> {
         CredFree(found.cast());
         String::from_utf8(blob).ok().filter(|key| !key.is_empty())
     }
+}
+
+/// Whether a key is stored for the provider.
+pub fn stored(provider: &str) -> bool {
+    load(provider).is_some()
 }
 
 pub fn delete(provider: &str) -> Result<()> {
