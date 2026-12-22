@@ -162,6 +162,24 @@ namespace KismetAIApiFailure
 		{
 			return TEXT("invalid_request");
 		}
+		// OpenRouter names its errors only by a numeric code in the error body:
+		// {"error":{"code":402,"message"}}. The provider wrote it, so it is evidence,
+		// unlike the bare status of a gateway page. 5xx codes name no cause.
+		if (Type.Len() == 3 && Type.IsNumeric())
+		{
+			switch (FCString::Atoi(*Type))
+			{
+			case 400: return TEXT("invalid_request");
+			case 401: return TEXT("authentication_failed");
+			case 402: return TEXT("insufficient_credits");
+			case 403: return TEXT("permission_denied");
+			case 404: return TEXT("resource_not_found");
+			case 408: return TEXT("provider_timeout");
+			case 413: return TEXT("request_too_large");
+			case 429: return TEXT("rate_limited");
+			default: break;
+			}
+		}
 		// provider_error, stream_error and connection_error are this plugin's
 		// placeholders for "nothing was extracted": no evidence, no reason.
 		return Unknown;

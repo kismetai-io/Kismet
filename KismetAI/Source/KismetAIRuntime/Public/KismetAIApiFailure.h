@@ -14,8 +14,9 @@ enum class EKismetAIWireProtocol : uint8;
 // api_error event never sends it. It sends a stage and a reason from the lists
 // below instead. A reason is only given when the evidence names it: curl's exit
 // code, the provider's error type or code, or the provider's message about the
-// model. An HTTP status alone never picks a reason; without evidence the reason
-// is "unknown" and the status is reported next to it.
+// model. A numeric code inside the provider's error body counts as its error code.
+// An HTTP status alone never picks a reason; without evidence the reason is
+// "unknown" and the status is reported next to it.
 namespace KismetAIApiFailure
 {
 	// Stages: where the call stopped.

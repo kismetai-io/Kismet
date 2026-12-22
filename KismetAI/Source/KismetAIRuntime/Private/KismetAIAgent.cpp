@@ -818,6 +818,17 @@ FUserFacingError FKismetAIAgent::BuildUserFacingError(const FModelCallOutcome& O
 		return UFE;
 	}
 
+	// No credit left. The provider's own message stays; a shorter prompt or
+	// another try would not help. Anthropic sends this as HTTP 400
+	// invalid_request_error, others as 402 or 429.
+	if (KismetAIApiFailure::ReasonForOutcome(Outcome) == TEXT("insufficient_credits"))
+	{
+		UFE.Message = Outcome.ErrorMessage;
+		UFE.Suggestions.Add(TEXT("Add credit to your provider account"));
+		UFE.Suggestions.Add(TEXT("Pick a model from another provider"));
+		return UFE;
+	}
+
 	// 3. Other transient errors (429, 408, 409, generic 5xx). The raw message from the
 	// API is usually informative ("rate limit exceeded" etc.), so we keep it.
 	if (Outcome.Result == EModelCallResult::RetryableError)
