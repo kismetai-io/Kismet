@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Runs `kismet run` against a real project, a real editor and tests/fake_model.py. No key, no network.
 
-Usage: run_test.py <kismet.exe> <host .uproject> <empty work folder> [case ...]
+Usage: run_test.py <kismet exe> <host .uproject> <empty work folder> [case ...]
 
 The project needs a C++ module and the KismetAI plugin. The test adds KismetRunProbe.h and .cpp to the
 first module and assets below /Game/KismetRunTest, and removes both at the end. It refuses to start while
 an editor for the project runs.
+
+Runs on Windows and macOS. What differs is in one block below: how a process is listed, stopped and
+cancelled, and what the compiler calls an undeclared name. With KISMET_AGENT_HOST set, the run uses that
+program in place of the agent host, such as tests/standin_host.py where the host cannot be built.
 """
 import atexit
 import json
@@ -25,7 +29,29 @@ only = sys.argv[4:]
 work.mkdir(parents=True)
 KEY = "sk-fake-do-not-leak-4711"
 # One argument per line, such as an -ini: override to switch Live Coding off where its console cannot start.
-EDITOR_ARGS = ["--", *os.environ.get("KISMET_TEST_EDITOR_ARGS", "-warp").splitlines()]
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    DEFAULT_EDITOR_ARGS = "-warp"
+    NEW_GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    CANCEL, KILL = signal.CTRL_BREAK_EVENT, signal.SIGTERM  # SIGTERM is TerminateProcess on Windows
+    COMPILERS = ["cl.exe", "dotnet.exe"]
+    BUILD_TOOL = "dotnet.exe"
+    HOSTS = ["KismetAgentHost-Win64-Shipping.exe", "KismetAgentHost.exe"]
+    # MSVC gives an undeclared name a code.
+    UNDECLARED = ['"code":"C2065"']
+    is_undeclared = lambda e: e["code"] == "C2065"
+else:
+    DEFAULT_EDITOR_ARGS = ""
+    NEW_GROUP = {"start_new_session": True}
+    CANCEL, KILL = signal.SIGINT, signal.SIGKILL
+    COMPILERS = ["clang++", "clang", "dotnet"]
+    BUILD_TOOL = "dotnet"
+    HOSTS = ["KismetAgentHost-Mac-Shipping", "KismetAgentHost", "standin_host.py"]
+    # clang gives it no code, and names it in the message.
+    UNDECLARED = ['"code":""', "undeclared identifier 'Undeclared41'"]
+    is_undeclared = lambda e: e["code"] == "" and "Undeclared41" in e["message"]
+EDITOR_ARGS = os.environ.get("KISMET_TEST_EDITOR_ARGS", DEFAULT_EDITOR_ARGS).splitlines()
+EDITOR_ARGS = ["--", *EDITOR_ARGS] if EDITOR_ARGS else []
 env = dict(os.environ, KISMET_APP_HOME=str(work / "home"), KISMET_CONFIG_DIR=str(work / "config"), KISMET_API_KEY=KEY,
            KISMET_TELEMETRY_DISABLE="1", KISMETAI_TRANSPORT_SCRATCH_ROOT=str(work / "scratch"))
 project = uproject.parent
@@ -94,7 +120,7 @@ class Run:
         command = [str(exe), "--json", "run", "--provider", "anthropic", "--model", "claude-sonnet-4-6",
                    "--base-url", f"{base}/{mode}", *args, *prompt, *EDITOR_ARGS]
         self.process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True, encoding="utf-8",
-                                        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+                                        **NEW_GROUP)
         runs.append(self)
         self.lines = queue.Queue()
         self.events = []
@@ -149,9 +175,20 @@ def case(function):
     return function
 
 
-def processes(name):
-    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
-    return set(re.findall(r'^"[^"]+","(\d+)"', out, re.M))
+def processes(*names):
+    """The pids of the running programs with one of these names."""
+    if WINDOWS:
+        found = set()
+        for name in names:
+            out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
+            found |= set(re.findall(r'^"[^"]+","(\d+)"', out, re.M))
+        return found
+    # A script is found by its name in the command line: its program is the interpreter.
+    out = subprocess.run(["ps", "-axo", "pid=,comm=,args="], capture_output=True, text=True).stdout
+    programs = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
+    found = {pid for pid, program in re.findall(r"^\s*(\d+)\s+(.*?)\s*$", programs, re.M) if os.path.basename(program) in names}
+    scripts = [name for name in names if name.endswith(".py")]
+    return found | {pid for pid, line in re.findall(r"^\s*(\d+)\s+(.*)$", out, re.M) if any(f"/{s}" in line for s in scripts)}
 
 
 def make_ready():
@@ -177,7 +214,7 @@ expect(first["state"] in ("Down", "Crashed"), "an editor for this project runs. 
 
 def stop(run):
     start = time.monotonic()
-    run.process.send_signal(signal.CTRL_BREAK_EVENT)
+    run.process.send_signal(CANCEL)
     result = run.result()
     took = time.monotonic() - start
     expect(result["outcome"] == "cancelled" and not result["ok"], result)
@@ -195,14 +232,14 @@ def compile_error():
         {"tool": "build_project", "expect": "created|replaced"},
         # The error must come with its code, file and line.
         {"tool": "search_assets", "input": {"class_filter": "Blueprint"},
-         "expect": every("BUILD_FAILED", '"code":"C2065"', re.escape(rel), '"line":5')},
+         "expect": every("BUILD_FAILED", *map(re.escape, UNDECLARED), re.escape(rel), '"line":5')},
         {"tool": "edit_file", "input": {"path": rel, "old_text": "Undeclared41", "new_text": "41"},
          "expect": r"EDITOR_NOT_READY.*is Down"},
         {"tool": "build_project", "expect": "edited .* at line 5"},
         {"text": "Fixed, built in $1 s", "expect": every(OK) + r'.*"seconds":([\d.]+)'}])
     result = run.result()
     expect(result["ok"] and result["text"].startswith("Fixed"), result)
-    expect(any(e.get("event") == "diagnostic" and e["code"] == "C2065" for e in run.events), "no diagnostic event")
+    expect(any(e.get("event") == "diagnostic" and is_undeclared(e) for e in run.events), "no diagnostic event")
     return result["text"]
 
 
@@ -255,7 +292,7 @@ def editor_killed():
         {"text": "Back again", "expect": OK, "absent": "tool_use_error"}])
     run.until(lambda e: e.get("type") == "tool_result")
     pid = kismet("status")["pid"]
-    os.kill(pid, signal.SIGTERM)  # TerminateProcess on Windows
+    os.kill(pid, KILL)
     result = run.result()
     expect(result["ok"] and result["text"] == "Back again", result)
     expect("Ready>Crashed" in run.transitions() or kismet("status")["pid"] != pid, run.transitions())
@@ -274,16 +311,16 @@ def cancel_building():
     "a cancel stops a build within 2 seconds, and leaves no compiler and no Building state"
     make_down()
     reset_source()
-    compilers = processes("cl.exe") | processes("dotnet.exe")
+    compilers = processes(*COMPILERS)
     run = Run([{"tool": "build_project"}, {"text": "not reached"}])
     run.tool("build_project")
     run.until(lambda e: e.get("event") == "transition" and e["to"] == "Building")
     deadline = time.monotonic() + 20
-    while not processes("dotnet.exe") - compilers:
+    while not processes(BUILD_TOOL) - compilers:
         expect(time.monotonic() < deadline, "UBT never started, so this proves nothing")
     note = stop(run)
     time.sleep(1)
-    left = (processes("cl.exe") | processes("dotnet.exe")) - compilers
+    left = processes(*COMPILERS) - compilers
     expect(not left, f"still running: {left}")
     expect(kismet("status")["state"] == "Down", "the state is not Down")
     return note
@@ -294,7 +331,7 @@ def app_killed():
     "the app is killed during a build, and kismet run --resume continues the session"
     make_down()
     reset_source()
-    hosts = processes("KismetAgentHost-Win64-Shipping.exe") | processes("KismetAgentHost.exe")
+    hosts = processes(*HOSTS)
     run = Run([
         {"tool": "read_file", "input": {"path": rel}},
         {"tool": "build_project", "expect": r"return 41;"},
@@ -306,7 +343,7 @@ def app_killed():
     run.process.kill()
     run.process.wait()
     time.sleep(1)
-    left = (processes("KismetAgentHost-Win64-Shipping.exe") | processes("KismetAgentHost.exe")) - hosts
+    left = processes(*HOSTS) - hosts
     expect(not left, f"the host outlived the app: {left}")
     run = Run(None, "--resume")
     result = run.result()
