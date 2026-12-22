@@ -293,8 +293,19 @@ pub fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Pro
     unsafe {
         command.pre_exec(|| if libc::setsid() < 0 { Err(Error::last_os_error()) } else { Ok(()) });
     }
-    let child = command.spawn()?;
+    let child = start(&mut command)?;
     Ok(Process::from_child(&child))
+}
+
+/// Starts every process of this layer, one at a time. macOS cannot make a pipe
+/// that is closed in a new program from its first moment (there is no pipe2), so
+/// a process forked by another thread just then would keep the pipe open for as
+/// long as it lives. A guard, or the agent host, would then never see this
+/// process end.
+fn start(command: &mut Command) -> std::io::Result<Child> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    command.spawn()
 }
 
 // ── jobs ────────────────────────────────────────────────────────────────────
@@ -308,6 +319,11 @@ pub fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Pro
 /// members start. Members are the group, those, and the crash reporter that
 /// names the first process's crash.
 ///
+/// A member is known by its pid and its start time, never by a number alone.
+/// macOS gives a pid that has just become free to the next process, so the
+/// number of a group whose processes are gone soon names a stranger's group.
+/// The group counts as this job's only while a process the job knows is in it.
+///
 /// Two more things a Windows job does by itself are done by hand. A group does
 /// not end when its owner is killed, so a `kill_on_close` job has a guard: a
 /// small process that waits on a pipe from this one and ends the group when the
@@ -316,9 +332,9 @@ pub fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Pro
 pub struct Job {
     group: Mutex<Option<i32>>,
     kill_on_close: bool,
-    guard: Mutex<Option<Guard>>,
-    /// Processes that members started, in any group.
-    seen: Arc<Mutex<Vec<ProcessId>>>,
+    guard: Arc<Mutex<Option<Guard>>>,
+    /// The processes this job started, and what they started, in any group.
+    known: Arc<Mutex<Vec<ProcessId>>>,
     dropped: Arc<AtomicBool>,
 }
 
@@ -332,22 +348,34 @@ fn alive(id: ProcessId) -> bool {
     bsd_info(id.pid).is_some_and(|i| started(&i) == id.created && i.pbi_status != SZOMB)
 }
 
-/// Adds what the group and the processes in `seen` have started since the last look.
-fn look(group: i32, seen: &Mutex<Vec<ProcessId>>) {
+/// Brings `known` up to date: drops what is gone, and adds what is in the group
+/// and what known processes have started since the last look.
+fn look(group: i32, known: &Mutex<Vec<ProcessId>>) {
     let table: Vec<(u32, libc::proc_bsdinfo)> = all_pids().into_iter().filter_map(|pid| Some((pid, bsd_info(pid)?))).collect();
-    let mut seen = seen.lock().unwrap();
-    seen.retain(|id| table.iter().any(|(pid, i)| *pid == id.pid && started(i) == id.created && i.pbi_status != SZOMB));
-    let mut parents: Vec<u32> = table.iter().filter(|(_, i)| i.pbi_pgid as i32 == group).map(|(pid, _)| *pid).collect();
-    parents.extend(seen.iter().map(|id| id.pid));
+    let mut known = known.lock().unwrap();
+    // A process that has ended and was not collected yet stays: it still holds its pid.
+    let entry = |id: &ProcessId| table.iter().find(|(pid, i)| *pid == id.pid && started(i) == id.created);
+    known.retain(|id| entry(id).is_some());
+    let add = |known: &mut Vec<ProcessId>, pid: u32, info: &libc::proc_bsdinfo| {
+        let id = ProcessId { pid, created: started(info) };
+        if !known.contains(&id) {
+            known.push(id);
+        }
+    };
+    // The group is this job's while one of its own is in it. After that the number means nothing.
+    if known.iter().any(|id| entry(id).is_some_and(|(_, i)| i.pbi_pgid as i32 == group)) {
+        for (pid, info) in table.iter().filter(|(_, i)| i.pbi_pgid as i32 == group) {
+            add(&mut known, *pid, info);
+        }
+    }
     let mut next = 0;
-    while let Some(parent) = parents.get(next).copied() {
+    while let Some(parent) = known.get(next).copied() {
         next += 1;
-        for (pid, info) in table.iter().filter(|(_, i)| i.pbi_ppid == parent && i.pbi_status != SZOMB) {
-            if parents.contains(pid) || name(*pid).is_some_and(|n| SHARED.iter().any(|shared| n.starts_with(shared))) {
-                continue;
+        // A child cannot be older than its parent: an older process with that parent's number had another parent.
+        for (pid, info) in table.iter().filter(|(_, i)| i.pbi_ppid == parent.pid && started(i) >= parent.created) {
+            if !name(*pid).is_some_and(|n| SHARED.iter().any(|shared| n.starts_with(shared))) {
+                add(&mut known, *pid, info);
             }
-            parents.push(*pid);
-            seen.push(ProcessId { pid: *pid, created: started(info) });
         }
     }
 }
@@ -372,7 +400,7 @@ impl Guard {
         unsafe {
             command.pre_exec(|| if libc::setsid() < 0 { Err(Error::last_os_error()) } else { Ok(()) });
         }
-        let mut child = command.spawn().ok()?;
+        let mut child = start(&mut command).ok()?;
         let pipe = child.stdin.take();
         Some(Guard { child, pipe })
     }
@@ -395,8 +423,8 @@ impl Job {
         Ok(Job {
             group: Mutex::new(None),
             kill_on_close,
-            guard: Mutex::new(None),
-            seen: Arc::default(),
+            guard: Arc::default(),
+            known: Arc::default(),
             dropped: Arc::default(),
         })
     }
@@ -409,16 +437,24 @@ impl Job {
     }
 
     fn started(&self, child: &Child) {
+        let id = Process::from_child(child).id;
+        self.known.lock().unwrap().push(id);
         let mut group = self.group.lock().unwrap();
         if group.is_none() {
-            *group = Some(child.id() as i32);
+            *group = Some(id.pid as i32);
             if self.kill_on_close {
-                *self.guard.lock().unwrap() = Guard::start(child.id() as i32);
+                *self.guard.lock().unwrap() = Guard::start(id.pid as i32);
             }
-            let (leader, seen, dropped) = (child.id() as i32, self.seen.clone(), self.dropped.clone());
+            let (known, guard, dropped) = (self.known.clone(), self.guard.clone(), self.dropped.clone());
             std::thread::spawn(move || {
                 while !dropped.load(SeqCst) {
-                    look(leader, &seen);
+                    look(id.pid as i32, &known);
+                    if known.lock().unwrap().is_empty() {
+                        // Nothing of this job is left, so its group's number is free for
+                        // others. The guard must not end what gets it next.
+                        guard.lock().unwrap().take();
+                        return;
+                    }
                     std::thread::sleep(LOOK);
                 }
             });
@@ -428,16 +464,16 @@ impl Job {
     /// The crash reporter of the first process. The engine starts it in the
     /// moment of a crash, too late to be seen as a child, with the crash folder
     /// as its argument, and that folder's name has the pid.
-    fn reporters(group: i32) -> Vec<u32> {
+    fn reporters(group: i32) -> Vec<ProcessId> {
         let crash = format!("-pid-{group}-");
         let named = processes_named("CrashReportClient").into_iter().filter_map(|(pid, _)| Process::open(pid));
-        named.filter(|p| p.command_line().is_some_and(|line| line.contains(&crash))).map(|p| p.id.pid).collect()
+        named.filter(|p| p.command_line().is_some_and(|line| line.contains(&crash))).map(|p| p.id).collect()
     }
 
     /// Starts `command` in the group.
     pub fn spawn_child(&self, command: &mut Command) -> Result<Child> {
         self.join(command);
-        let child = command.spawn()?;
+        let child = start(command)?;
         self.started(&child);
         Ok(child)
     }
@@ -451,30 +487,36 @@ impl Job {
     }
 
     pub fn members(&self) -> Vec<u32> {
+        self.running().into_iter().map(|id| id.pid).collect()
+    }
+
+    /// The members that run now.
+    fn running(&self) -> Vec<ProcessId> {
         let Some(group) = *self.group.lock().unwrap() else { return Vec::new() };
-        look(group, &self.seen);
-        let mut members: Vec<u32> = all_pids()
-            .into_iter()
-            .filter(|pid| unsafe { libc::getpgid(*pid as i32) } == group)
-            .filter(|pid| bsd_info(*pid).is_some_and(|i| i.pbi_status != SZOMB))
-            .collect();
-        let seen = self.seen.lock().unwrap().clone();
-        let others = seen.into_iter().filter(|id| alive(*id)).map(|id| id.pid).chain(Job::reporters(group));
-        for pid in others {
-            if !members.contains(&pid) {
-                members.push(pid);
+        look(group, &self.known);
+        let mut members: Vec<ProcessId> = self.known.lock().unwrap().iter().copied().filter(|id| alive(*id)).collect();
+        for reporter in Job::reporters(group) {
+            if !members.contains(&reporter) {
+                members.push(reporter);
             }
         }
         members
     }
 
+    /// Ends every member. A member may start another while this runs, so it
+    /// looks again until none is left.
     pub fn terminate(&self) {
-        let Some(group) = *self.group.lock().unwrap() else { return };
-        // What the members started first, while it can still be told whose it is.
-        for pid in self.members() {
-            kill(pid, 1);
+        for _ in 0..20 {
+            let members = self.running();
+            if members.is_empty() {
+                return;
+            }
+            // Checked again in the moment of the kill: the pid alone could be another process by now.
+            for id in members.into_iter().filter(|id| alive(*id)) {
+                kill(id.pid, 1);
+            }
+            std::thread::sleep(POLL);
         }
-        unsafe { libc::killpg(group, libc::SIGKILL) };
     }
 }
 
@@ -484,6 +526,8 @@ impl Drop for Job {
         if self.kill_on_close {
             self.terminate();
         }
+        // Now, and not when the thread that looks at the processes lets go of it.
+        self.guard.lock().unwrap().take();
     }
 }
 
@@ -631,7 +675,7 @@ fn read_text(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     match bytes.strip_prefix(&[0xff, 0xfe]) {
         Some(wide) => {
-            let units: Vec<u16> = wide.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            let units: Vec<u16> = wide.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
             Some(String::from_utf16_lossy(&units))
         }
         None => Some(String::from_utf8_lossy(&bytes).into_owned()),
@@ -707,7 +751,9 @@ fn version(text: &str) -> Vec<u32> {
 }
 
 fn run(program: &str, args: &[&str]) -> Option<String> {
-    let done = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let mut command = Command::new(program);
+    let child = start(command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).ok()?;
+    let done = child.wait_with_output().ok()?;
     done.status.success().then(|| String::from_utf8_lossy(&done.stdout).trim().to_string())
 }
 
@@ -842,15 +888,13 @@ mod tests {
     fn the_exit_code_of_a_process_that_is_not_a_child_is_observed() {
         // sh starts a second shell in the background, prints its pid and ends, so
         // that shell belongs to launchd and not to this process.
-        let out = Command::new("/bin/sh").args(["-c", "(sleep 1; exit 7) >/dev/null 2>&1 & echo $!"]).output().unwrap();
-        let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let pid: u32 = run("/bin/sh", &["-c", "(sleep 1; exit 7) >/dev/null 2>&1 & echo $!"]).unwrap().parse().unwrap();
         let process = Process::open(pid).unwrap();
         assert!(!process.child && process.is_running());
         assert!(process.wait(Some(Duration::from_secs(5))));
         assert_eq!(process.exit_code(), 7);
 
-        let out = Command::new("/bin/sh").args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).output().unwrap();
-        let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        let pid: u32 = run("/bin/sh", &["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).unwrap().parse().unwrap();
         let process = Process::open(pid).unwrap();
         kill(pid, 1);
         assert!(process.wait(Some(Duration::from_secs(5))));
@@ -865,18 +909,44 @@ mod tests {
         let args = ["-c", "sleep 60; true"].map(String::from);
         let process = job.spawn(Path::new("/bin/sh"), &args, &std::env::temp_dir()).unwrap();
         let mut guard = job.guard.lock().unwrap().take().expect("a guard was started");
-        assert!(process.is_running());
+        assert!(process.is_running(), "ended at once, with exit code {}", process.exit_code());
         drop(guard.pipe.take());
         assert!(process.wait(Some(Duration::from_secs(5))), "the group ended with the pipe");
         assert_eq!(process.exit_code(), 128 + libc::SIGKILL as u32);
         drop(guard);
 
-        // Dropped in order, the guard ends without touching anything.
+        // Dropped in order, the guard ends too.
         let job = Job::new(true).unwrap();
-        job.spawn(Path::new("/bin/sh"), &["-c".to_string(), "exit 0".to_string()], &std::env::temp_dir()).unwrap();
+        let process = job.spawn(Path::new("/bin/sh"), &["-c".to_string(), "sleep 60; true".to_string()], &std::env::temp_dir()).unwrap();
         let guard = job.guard.lock().unwrap().as_ref().map(|g| g.child.id()).unwrap();
         drop(job);
         assert!(bsd_info(guard).is_none(), "the guard is gone");
+        assert!(process.wait(Some(Duration::from_secs(5))), "a dropped job ends its processes");
+    }
+
+    #[test]
+    fn a_job_whose_processes_are_gone_gives_up_its_group() {
+        // The number of the group is free for another process then, and macOS
+        // hands a free pid out again at once. Nothing may end a group by that
+        // number any more: not the guard, and not the job.
+        let job = Job::new(true).unwrap();
+        let process = job.spawn(Path::new("/bin/sh"), &["-c".to_string(), "exit 0".to_string()], &std::env::temp_dir()).unwrap();
+        assert!(process.wait(Some(Duration::from_secs(5))));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while job.guard.lock().unwrap().is_some() && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+        assert!(job.guard.lock().unwrap().is_none(), "the guard was retired");
+        assert!(job.known.lock().unwrap().is_empty() && job.members().is_empty());
+        // A stranger in a group of its own, standing in for one that got the number.
+        let stranger = Job::new(false).unwrap();
+        let other = stranger.spawn(Path::new("/bin/sh"), &["-c".to_string(), "sleep 60; true".to_string()], &std::env::temp_dir()).unwrap();
+        *job.group.lock().unwrap() = Some(other.id.pid as i32);
+        job.terminate();
+        drop(job);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(other.is_running(), "a group the job does not know is left alone");
+        stranger.terminate();
     }
 
     #[test]
