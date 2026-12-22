@@ -15,6 +15,8 @@
 #include "Misc/AutomationTest.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 constexpr auto ModelCatalogTestFlags =
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
@@ -357,6 +359,63 @@ bool FModelCatalog_Claude5RequestShape::RunTest(const FString& Parameters)
 			TestTrue(Label + TEXT("block-binding beta header"), Headers.Contains(TEXT("thinking-binding-controls-2026-08-01")));
 			TestFalse(Label + TEXT("no interleaved-thinking beta"), Headers.Contains(TEXT("interleaved-thinking")));
 			TestFalse(Label + TEXT("no effort beta"), Headers.Contains(TEXT("effort-2025-11-24")));
+		}
+	}
+	return true;
+}
+
+// The whole request, field by field: an extra or changed parameter can be an
+// HTTP 400 on these models.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FModelCatalog_Claude55GoldenRequest,
+	"KismetAI.ModelCatalog.Claude55GoldenRequest", ModelCatalogTestFlags)
+bool FModelCatalog_Claude55GoldenRequest::RunTest(const FString& Parameters)
+{
+	auto Parse = [](const FString& Json)
+	{
+		TSharedPtr<FJsonObject> Out;
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Out);
+		return Out;
+	};
+	const FString Tool = TEXT(R"({"name":"read_blueprint","description":"Read","input_schema":{"type":"object"}})");
+	for (const TCHAR* ProviderId : { TEXT("anthropic"), TEXT("custom-anthropic") })
+	{
+		for (const TCHAR* Model : { TEXT("claude-opus-5-5"), TEXT("claude-sonnet-5-5"), TEXT("claude-haiku-5-5") })
+		{
+			FKismetAIAgentConfig Cfg = MakeCatalogTestConfig(Model);
+			Cfg.ProviderId = ProviderId;
+			// Compatible hosts get the same request without prompt-cache markers.
+			const bool bDirect = Cfg.ProviderId == TEXT("anthropic");
+			const FString Cache = bDirect ? TEXT(R"(, "cache_control": {"type": "ephemeral"})") : TEXT("");
+			const FString Content = bDirect
+				? TEXT(R"([{"type": "text", "text": "hello", "cache_control": {"type": "ephemeral"}}])") : TEXT(R"("hello")");
+			const FString Label = FString::Printf(TEXT("%s %s"), ProviderId, Model);
+			TUniquePtr<ILLMProvider> Provider = MakeProviderForConfig(Cfg);
+			if (!TestTrue(Label + TEXT(": provider"), Provider.IsValid())) continue;
+
+			FLLMRequestShape Shape;
+			const TSharedPtr<FJsonObject> Body = Provider->BuildRequestBody(Cfg,
+				{ FAgentMessage::MakeText(EAgentRole::User, TEXT("hello")) },
+				{ MakeShared<FJsonValueObject>(Parse(Tool)) }, TEXT("system"), Shape);
+			const TSharedPtr<FJsonObject> Golden = Parse(FString::Printf(TEXT(R"({
+				"model": "%s", "max_tokens": 16000, "stream": true,
+				"thinking": {"type": "adaptive", "display": "summarized",
+					"block_binding": {"prefix_mismatch_behavior": "drop_block"}},
+				"output_config": {"effort": "high"},
+				"system": [{"type": "text", "text": "system"%s}],
+				"tools": [%s],
+				"messages": [{"role": "user", "content": %s}]
+			})"), Model, *Cache, *Tool, *Content));
+			if (!TestTrue(Label + TEXT(": golden parses"), Golden.IsValid())) continue;
+
+			FString Actual;
+			FJsonSerializer::Serialize(Body.ToSharedRef(), TJsonWriterFactory<>::Create(&Actual));
+			TestTrue(Label + TEXT(": request matches the golden JSON, got ") + Actual,
+				FJsonValue::CompareEqual(FJsonValueObject(Golden), FJsonValueObject(Body)));
+
+			const FString Headers = JoinedHeaders(*Provider, Cfg, Shape);
+			TestTrue(Label + TEXT(": version header"), Headers.Contains(TEXT("anthropic-version: 2023-06-01")));
+			TestTrue(Label + TEXT(": only the block-binding beta"),
+				Headers.Contains(TEXT("anthropic-beta: thinking-binding-controls-2026-08-01")));
 		}
 	}
 	return true;

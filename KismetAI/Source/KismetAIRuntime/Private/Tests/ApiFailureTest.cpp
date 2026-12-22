@@ -162,6 +162,30 @@ bool FApiFailure_StatusAloneIsUnknown::RunTest(const FString& Parameters)
 	return true;
 }
 
+// OpenRouter: {"error":{"code":<number>,"message"}}, no type. Every such failure
+// used to be reported as unknown.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_NumericCodeInBody, "KismetAI.ApiFailure.NumericCodeInBody", KismetAIApiFailureTest::Flags)
+bool FApiFailure_NumericCodeInBody::RunTest(const FString& Parameters)
+{
+	// ClassifyAttempt logs every non-200 attempt at Error.
+	AddExpectedError(TEXT("LLM API returned status"), EAutomationExpectedErrorFlags::Contains, 0);
+	using namespace KismetAIApiFailureTest;
+	const TPair<int32, const TCHAR*> Cases[] = {
+		{401, TEXT("authentication_failed")}, {402, TEXT("insufficient_credits")}, {403, TEXT("permission_denied")},
+		{404, TEXT("resource_not_found")}, {429, TEXT("rate_limited")}, {502, TEXT("unknown")}};
+	for (const TPair<int32, const TCHAR*>& Case : Cases)
+	{
+		const FModelCallOutcome Outcome = Classify(FString::Printf(
+			TEXT("{\"error\":{\"code\":%d,\"message\":\"Request failed\"}}"), Case.Key), 0, Case.Key, 0.1, TEXT("openrouter"));
+		TestEqual(FString::Printf(TEXT("code %d"), Case.Key), Outcome.FailureReason, FString(Case.Value));
+	}
+
+	const FModelCallOutcome Model = Classify(
+		TEXT("{\"error\":{\"code\":400,\"message\":\"foo/bar is not a valid model ID\"}}"), 0, 400, 0.1, TEXT("openrouter"));
+	TestEqual(TEXT("the message outranks the code"), Model.FailureReason, FString(TEXT("model_not_found")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FApiFailure_PayloadSurvivesProjection, "KismetAI.ApiFailure.PayloadSurvivesProjection", KismetAIApiFailureTest::Flags)
 bool FApiFailure_PayloadSurvivesProjection::RunTest(const FString& Parameters)
 {

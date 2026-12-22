@@ -766,8 +766,8 @@ void FOpenAIChatProvider::ParseErrorBody(
 	}
 
 	// ClassifyCallOutcome keys off ErrorType. A string code is the most specific
-	// ("context_length_exceeded", "insufficient_quota"); a numeric code is just
-	// the HTTP status again, which the classifier already has.
+	// ("context_length_exceeded", "insufficient_quota"). A numeric code is the
+	// type only when nothing else names one: OpenRouter sends {"code":402,"message"}.
 	if (!Code.IsEmpty() && !bCodeIsNumber)
 	{
 		Outcome.ErrorType = Code;
@@ -783,6 +783,10 @@ void FOpenAIChatProvider::ParseErrorBody(
 		if (ErrorObj->TryGetStringField(TEXT("status"), Status) && !Status.IsEmpty())
 		{
 			Outcome.ErrorType = Status.ToLower();
+		}
+		else if (!Code.IsEmpty())
+		{
+			Outcome.ErrorType = Code;
 		}
 	}
 

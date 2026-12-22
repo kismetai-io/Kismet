@@ -83,3 +83,26 @@ bool FUFE_PromptTooLongPreservesOriginal::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Message preserved verbatim"), UFE.Message, Outcome.ErrorMessage);
 	return true;
 }
+
+// Test: a low credit balance is not answered with "reduce prompt size".
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUFE_NoCreditSuggestsCredit, "KismetAI.UserFacingError.NoCreditSuggestsCredit", UFETestFlags)
+bool FUFE_NoCreditSuggestsCredit::RunTest(const FString& Parameters)
+{
+	FModelCallOutcome Outcome;
+	Outcome.Result = EModelCallResult::FatalError;
+	Outcome.HttpStatusCode = 400;
+	Outcome.ErrorType = TEXT("invalid_request_error");
+	Outcome.ErrorMessage = TEXT("Your credit balance is too low to access the Anthropic API.");
+
+	const FUserFacingError Anthropic = FKismetAIAgent::BuildUserFacingError(Outcome);
+	TestEqual(TEXT("Message preserved verbatim"), Anthropic.Message, Outcome.ErrorMessage);
+	TestTrue(TEXT("Suggests adding credit"), Anthropic.Suggestions.Contains(TEXT("Add credit to your provider account")));
+	TestFalse(TEXT("No prompt-size advice"), Anthropic.Suggestions.Contains(TEXT("Reduce prompt size")));
+
+	Outcome.HttpStatusCode = 402;
+	Outcome.ErrorType = TEXT("402");
+	Outcome.ErrorMessage = TEXT("This request requires more credits, or fewer max_tokens.");
+	TestTrue(TEXT("OpenRouter 402 suggests adding credit"),
+		FKismetAIAgent::BuildUserFacingError(Outcome).Suggestions.Contains(TEXT("Add credit to your provider account")));
+	return true;
+}

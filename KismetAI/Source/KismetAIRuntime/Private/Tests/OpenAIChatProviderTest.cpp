@@ -483,7 +483,7 @@ bool FOpenAIChat_ErrorBody::RunTest(const FString& Parameters)
 		FModelCallOutcome Outcome;
 		Provider.ParseErrorBody(ParseObject(TEXT("{\"error\":{\"message\":\"No auth credentials found\",\"code\":401}}")), Outcome);
 		TestEqual(TEXT("message from numeric-code body"), Outcome.ErrorMessage, FString(TEXT("No auth credentials found")));
-		TestEqual(TEXT("numeric code is not used as the type"), Outcome.ErrorType, FString());
+		TestEqual(TEXT("a numeric code is the type when nothing else names one"), Outcome.ErrorType, FString(TEXT("401")));
 	}
 	{
 		FModelCallOutcome Outcome;
