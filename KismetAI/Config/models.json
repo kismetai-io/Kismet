@@ -282,7 +282,7 @@
 		{
 			"id": "gemini-4-carbon",
 			"alias": "gemini",
-			"aliases": ["carbon", "gemini-4"],
+			"aliases": ["carbon", "gemini-4", "argon", "gemini-4-argon"],
 			"display_name": "Gemini 4 Carbon",
 			"provider": "google",
 			"openrouter_id": "google/gemini-4-carbon",
@@ -290,7 +290,7 @@
 			"picker": true,
 			"context_window": 1048576,
 			"max_output_tokens": 32768,
-			"_comment": "Released 2026-11-10; Google routes gemini-4-argon here from 2026-12-15 (aistudio.google.com/docs/deprecations). Prices: aistudio.google.com/docs/pricing and docs/models/gemini-4-carbon, checked 2026-12-14 (Standard $4 / $20, implicit cache read $0.20; no long-context tier). Thinking levels low/medium/high (no xhigh). Max output 32,768, as Argon: docs/thinking and OpenRouter's AI Studio endpoint give 32,768 for non-streaming calls (the model page's 65,536 needs long decode). Neon and Hydrogen list 65,536.",
+			"_comment": "Released 2026-11-10; gemini-4-argon is an alias: Google shut it down on 2026-12-15, routes existing projects here at the same rates, and answers new projects with an error (aistudio.google.com/docs/deprecations, checked 2026-12-22), so Kismet sends the Carbon id itself. Prices: aistudio.google.com/docs/pricing and docs/models/gemini-4-carbon, checked 2026-12-14 (Standard $4 / $20, implicit cache read $0.20; no long-context tier). Thinking levels low/medium/high (no xhigh). Max output 32,768, as Argon: docs/thinking and OpenRouter's AI Studio endpoint give 32,768 for non-streaming calls (the model page's 65,536 needs long decode). Neon and Hydrogen list 65,536.",
 			"pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.0 },
 			"capabilities": { "reasoning": true, "effort": ["low", "medium", "high"] }
 		},
@@ -323,18 +323,16 @@
 			"capabilities": { "reasoning": true, "effort": ["low", "medium", "high"] }
 		},
 		{
-			"id": "gemini-4-argon",
-			"aliases": ["argon"],
+			"id": "google/gemini-4-argon",
+			"alias": "google/gemini-4-argon",
 			"display_name": "Gemini 4 Argon",
-			"provider": "google",
-			"openrouter_id": "google/gemini-4-argon",
+			"provider": "openrouter",
 			"tier": "standard",
 			"context_window": 1048576,
 			"max_output_tokens": 32768,
-			"_comment": "Deprecated: from 2026-12-15 Google routes gemini-4-argon to gemini-4-carbon at Carbon rates (same as Argon's), and it leaves AI Studio's selector (aistudio.google.com/docs/deprecations). Resolvable for saved settings, not listed in the picker. Max output from Google's model list (outputTokenLimit), checked 2026-12-13. Standard rates checked 2026-12-01. Google direct uses implicit caching only (aistudio.google.com/docs/pricing#gemini-4-argon). The OpenRouter fallback follows the Standard endpoint (openrouter.ai/api/v1/models/google/gemini-4-argon/endpoints).",
-			"pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.0 },
-			"openrouter_pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.375 },
-			"capabilities": { "reasoning": true, "effort": ["low", "medium", "high"] }
+			"_comment": "OpenRouter only, not in the picker: kept for saved settings while OpenRouter lists it (checked 2026-12-22). On Google direct, gemini-4-argon is an alias of gemini-4-carbon. Prices follow the Standard endpoint (openrouter.ai/api/v1/models/google/gemini-4-argon/endpoints).",
+			"pricing": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 0.375 },
+			"capabilities": { "thinking": false, "budget_thinking": false, "summarized_thinking_display": false, "legacy_thinking_beta": false, "reasoning": true, "effort": ["low", "medium", "high"] }
 		},
 		{
 			"id": "gemini-3.8-flash",

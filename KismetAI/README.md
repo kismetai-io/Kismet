@@ -28,9 +28,9 @@ Google supports implicit caching only, so there is no cache-write charge on Goog
 - Gemini 4 Neon: $3 input, $15 output, $0.15 cache read.
 - Gemini 4 Hydrogen: $1.50 input, $7.50 output, $0.075 cache read.
 
-Gemini 4 Argon is deprecated. From December 15, 2026 Google routes `gemini-4-argon` to
-Gemini 4 Carbon at Carbon's rates, which match Argon's. Kismet no longer lists it, but a saved
-Argon selection still runs. The `gemini` alias now selects Carbon.
+Google shut down Gemini 4 Argon on December 15, 2026 and refuses `gemini-4-argon` for new
+projects. Kismet no longer lists it and runs a saved Argon selection as Gemini 4 Carbon, at the
+same rates. The `gemini` alias also selects Carbon.
 [Google pricing](https://aistudio.google.com/docs/pricing),
 [deprecations](https://aistudio.google.com/docs/deprecations)
 
