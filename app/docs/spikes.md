@@ -250,3 +250,32 @@ Things about Windows and UE that the next person will meet too.
 - **A PC without a GPU** can run a windowed editor on Windows' software renderer:
   `kismet launch -- -warp`. Launch, patch and quit were tested this way.
 - **The spike 1 builds take 6.2 GB** under `spikes/runtime-host` (git-ignored).
+
+## macOS (Apple M3 Pro, macOS 27.2, Xcode 16.4, UE 5.8.4 from the launcher)
+
+**Agent host: not built, so not measured.** `Build.sh KismetAgentHost Mac Shipping -project=...` stops in 2 seconds:
+
+```
+Targets with a unique build environment cannot be built with an installed engine.
+Result: Failed (RulesError)
+```
+
+A Program target needs an engine built from source, and this Mac has none. The host's size and start time on macOS are
+unknown, and `host_test.py` was not run there.
+
+**Restart cycle**, 10 of 10, each after a one-line `.cpp` change, medians in seconds: quit 3.4, build 6.4, launch 22.3,
+total 31.9 (Windows: 3.8, 6.0, 12.4, 22.4). The launch is the difference. Why was not looked into.
+
+**What the port ran into**, each with its fix in `src/platform/macos`:
+
+- There is no job object. A job is a process group, plus what its members started, found by parent and start time.
+- A pid is reused at once, so a pid or a group number alone names nobody. Members are pid and start time.
+- `fork` in a program with several threads can die before `exec` on macOS 27 (`_notify_fork_child` in the crash report).
+  Every process is started with `posix_spawn`.
+- There is no `pipe2`, so processes are started one at a time; otherwise a pipe leaks into a stranger.
+- A lock (`flock`) can be refused for the moment in which a forked child still holds a copy of the file.
+- The engine's crash reporter keeps the editor's listening port, and `SIGTERM` does not end it.
+- The box "Missing <Project> Modules" is an `NSAlert`. Without the Screen Recording permission it is found in the
+  editor's log, not on screen.
+- There is no `UnrealEditor-Cmd` and no Live Coding.
+- In a Mac editor, the engine's own file reader locks a file against writers (`flock`), whatever `bAllowWrite` says.

@@ -22,8 +22,8 @@ done on a Mac: Apple M3 Pro, 18 GB, macOS 27.2.1, Xcode 16.4, UE 5.8.4 from the 
 | 2. Supervisor on macOS | Done and verified on a real editor, with the limits below |
 | 3. Agent host on macOS | **Stopped: it cannot be built on this Mac.** The source was made portable and has never been compiled on a Mac |
 | 4. `kismet run` on macOS | The app's side is done and verified, with a stand-in for the host. Not verified with the real host |
-| 5. Desktop app on macOS | Not started. It compiles for macOS |
-| 6. Both systems | CI job exists (`.github/workflows/app.yml`). Scripts and README not done |
+| 5. Desktop app on macOS | Done and verified on the real window and from the installed app, with the stand-in host. The app has no agent host inside |
+| 6. Both systems | Done: scripts have counterparts, the README covers both, CI runs both |
 
 ### Done and verified on Windows (milestone 1)
 
@@ -58,7 +58,7 @@ The test project is a small C++ project with this branch's plugin copied into `P
 | `build` | 2.9 s with nothing to do, 6.3 s after a one-line change. A clean build of project and plugin took 294 s |
 | Compile, link and header tool errors | Reported with file and line from real output; the fixtures are that output |
 | `launch` | Ready after 72 s the first time, 20 to 23 s after that |
-| `restart`, 10 times in a row, each after a one-line `.cpp` change | 10 of 10 end in Ready with the new value in the editor's log, in two series. Times below |
+| `restart`, 10 times in a row, each after a one-line `.cpp` change | 10 of 10 end in Ready with the new value in the editor's log, in three series; the last with the final code. Its times are below |
 | `quit` | 2.8 to 3.8 s, exit code 0, lockfile gone |
 | Editor killed (`SIGKILL`) | Crashed recorded 0.1 to 0.2 s after the kill, exit code 137 |
 | Fatal error in the editor | Crashed 1.5 to 1.8 s after the trigger, exit code 1, with the log of the engine's crash report |
@@ -72,10 +72,10 @@ The test project is a small C++ project with this branch's plugin copied into `P
 
 | | Median | Min | Max |
 |---|---|---|---|
-| Quit, until the process is gone | 3.3 | 2.4 | 4.2 |
-| Build | 6.3 | 6.1 | 6.6 |
-| Launch, until ready | 22.4 | 20.4 | 22.7 |
-| **Total** | **32.1** | **30.5** | **32.3** |
+| Quit, until the process is gone | 3.4 | 2.8 | 3.7 |
+| Build | 6.4 | 6.1 | 7.6 |
+| Launch, until ready | 22.3 | 20.4 | 22.6 |
+| **Total** | **31.9** | **30.2** | **32.4** |
 
 Windows, for comparison (docs/spikes.md): quit 3.8, build 6.0, launch 12.4, total 22.4.
 
@@ -120,6 +120,58 @@ tools, the supervisor inside a run, cancel and resume. What they do not cover is
 
 There are no Live Coding cases in this suite on either system.
 
+### The desktop app on macOS (milestone 5)
+
+- **Keys are in the login Keychain** (service `KismetApp`, account = provider), through the `security-framework` crate.
+  Settings ask whether a key exists without reading it, and name the store the system has. The key is not written to a
+  file or a log and is not sent to the window; both tests search their work folders for it.
+- **The window was driven, with limits.** WKWebView has no debugging port, so with `KISMET_DESKTOP_DEBUG_PORT` set the app
+  serves two things on 127.0.0.1 (`desktop/src/debug_macos.rs`): run one script in the page, and draw the page to a PNG.
+  `window_test.mjs` uses them. That is the real app, its real window and web view, a real editor and the real commands
+  behind the buttons. It is **not** real input: a click is the element's `click()`, typed text is inserted, and the
+  system's file dialog (Browse) is not driven. No screen capture was used, and no permission was asked for.
+- **Layout**: checked in the screenshots the app draws of itself (`docs/screens/mac`, 2360 x 1504). Nothing needed a
+  fix in the styles. Three things in behaviour did: macOS turned typed quotes into curly ones and dashes into long
+  ones, also in the prompt (now off for the window); a window that is covered draws no frames, so the page did not
+  update behind the editor (it now draws from a timer while hidden); the Settings text named Windows Credential Manager.
+- **Bundle**: `desktop/installer.sh` builds `Kismet.app` (19 MB) and `Kismet_0.1.0_arm64.dmg` (6 MB), with `kismet` inside,
+  ad-hoc linker signature only, not notarised. `desktop/icons/icon.icns` was made from the existing 256 px icon, so it has
+  no larger sizes. The disk image is made with `hdiutil`, not by the bundler, whose script drives Finder and needs the
+  Automation permission. **The app built here has no agent host in it** (`KISMET_WITHOUT_AGENT_HOST=1`); without that
+  variable the script refuses to build.
+- **Installed, run, removed.** The app was copied from the mounted image to `~/Applications`, `kismet build` from inside
+  it built the test project (165 s, a full plugin build), and `window_test.mjs` ran against the installed
+  `kismet-desktop`: 12 steps passed, Browse skipped. Gatekeeper was not met: a copy made on the same Mac carries no
+  quarantine mark. A downloaded copy would be refused until the mark is removed.
+- **What removal leaves**, compared before and after: `~/Library/WebKit/dev.kismet.desktop` and
+  `~/Library/Caches/dev.kismet.desktop`. No Keychain item was left (the test deletes its key; a user's key stays until
+  `kismet forget`). `~/.kismet-app` would stay too; the test kept its home elsewhere. In the project, `Saved/KismetAI`.
+
+| Window test from the installed app, stand-in host | Result |
+|---|---|
+| First start asks for a project, a wrong path is refused | pass |
+| Browse takes a file from the system's dialog | **skipped on macOS** |
+| Attach lists every check: project, engine, xcode, clang, plugin, target | pass |
+| Settings store the key outside the app's files | pass |
+| Launch starts the editor | pass, 29 s |
+| One run: edit C++, compile error, fix, restart, use the new class | pass, 36 s |
+| Stop ends a streaming answer | pass, 0.06 s |
+| A stored session opens and goes on after the app was closed | pass |
+| The text of a dropped attempt is discarded | pass |
+| Quit asks about unsaved work, Discard quits | pass |
+| A stored key can be deleted | pass |
+| The page had no errors; the key is in no file | pass |
+
+### The plugin on macOS
+
+The plugin's automation suite, run with `kismet test KismetAI` on the test project: first run 1330 of 1331. The one
+failure, `KismetAI.JournalRecovery.AppendWhileAnotherProgramReads`, is a test written on Windows: it holds the journal
+open with the engine's reader "allowing writers", and in a Mac editor that reader locks the file against writers whatever
+it is told. The plugin's behaviour is right (a reader that goes away is waited for; another program's reader does not
+lock). The test now opens the file with `open(2)` outside Windows, as another program does, and keeps the Windows case as
+it was. One commit, test code only. After it: **1331 of 1331, 184 s**. The plugin's `validate` script works on the main
+checkout, not this worktree, so its portability check was run against the worktree by hand: pass.
+
 ### How macOS differs, and what was built for it
 
 - **Engines.** The launcher lists what it installed in `~/Library/Application Support/Epic/UnrealEngineLauncher/LauncherInstalled.dat`;
@@ -140,6 +192,11 @@ There are no Live Coding cases in this suite on either system.
   job ended "the group" by its number, and a finished job could so end a stranger that got the number: it killed the
   processes of other tests about once in 60 runs of the suite. A member is now known by pid and start time, the group
   counts as the job's only while a known process is in it, and the guard is retired when nothing of the job is left.
+- **Processes are started with `posix_spawn`, never `fork`.** A fork of a program with several threads can die on
+  macOS 27 before it reaches the new program: the system's own handler in the child found a lock that another thread
+  held and stopped the child (`SIGKILL`, crash report naming `_notify_fork_child`). It was the last cause of a job's
+  process "ending at once", about 3 runs in 150. Nothing in the layer gives a command a `pre_exec` step any more, and the
+  detached start (the monitor) calls `posix_spawn` itself to get a session of its own.
 - **Processes are started one at a time.** macOS has no `pipe2`, so a pipe is open in every process that is forked
   in the moment between its making and its marking. Such a process kept a guard's pipe open, and the guard never saw its
   owner end. Every start in the macOS layer now takes one lock.
@@ -165,7 +222,8 @@ There are no Live Coding cases in this suite on either system.
 - **Two more tests failed now and then** (about 1 run in 60, and only with the whole suite running): a job's fresh process
   was killed at once, or a guard did not end its group. Both were real faults in the macOS job, see "A pid is reused at
   once" and "Processes are started one at a time" above. After the fixes: 0 failures in 200 runs of the suite. The tests were
-  not weakened; one got a second half, and one was added.
+  not weakened; one got a second half, and one was added. A third cause showed up in the next 150 runs (3 failures):
+  the fork itself, see "Processes are started with `posix_spawn`". After that fix: 0 failures in 150 runs.
 - **CI failed on the push of milestone 2**, macOS job, lint: the runner's Rust (1.100) has a clippy rule that the Rust
   on this Mac (1.95) did not have. Fixed, and this Mac now has the runner's version.
 - **One Rust test failed on the first run here**, about one run in five: a file lock that had just been released still read
@@ -184,6 +242,13 @@ There are no Live Coding cases in this suite on either system.
 
 ### Open, or not verified
 
+- **The agent host on macOS**: everything, see milestone 3. Every `kismet run` and window result on macOS used
+  `tests/standin_host.py`.
+- **Real input in the window, and the Browse dialog**: see milestone 5.
+- **Gatekeeper on a downloaded copy**, and an app with the host inside.
+- **A key read by a different build.** macOS ties a Keychain item to the program that made it. These programs are not
+  signed, so a rebuilt app, or `kismet` on the command line reading a key the app stored, makes macOS ask the user. This
+  was reasoned from how the Keychain works and not provoked here, since it puts a system prompt on screen.
 - **Dialogs of a running editor are not named.** On Windows a command that gets no answer lists the editor's window titles.
   On macOS that needs the Screen Recording permission, which was not asked for, so the message ends without the list.
 - **ShaderCompileWorker was never seen** on this Mac, also with `-DDC-ForceMemoryCache`. That a job ends processes its
@@ -227,8 +292,37 @@ From milestone 2:
 - New constants and functions in `platform/windows`: `NO_LIVE_CODING`, `CRASH_REPORTER_HOLDS_PORT`, `crash_folders`, `editor_log`.
 - `agent-host/Source`: the Windows calls are inside `#if PLATFORM_WINDOWS`, unchanged. This must be rebuilt and `host_test.py` rerun.
 
+From milestones 3 to 6:
+
+- `src/platform/windows/secrets.rs`: new `STORE` (the store's name) and `stored()` (`load().is_some()`). `src/secrets.rs`
+  passes them on.
+- `desktop/src/main.rs`: settings use `secrets::stored` and send `key_store`; the window is built and then returned
+  (the macOS test server starts in between, under `cfg`); two macOS-only modules.
+- `desktop/ui/app.js`: a diagnostic without a code is shown without the empty space for one; the page draws from a timer
+  while the window is hidden, and on `requestAnimationFrame` as before while it is visible; the text under the key field
+  names `key_store`.
+- `desktop/ui/index.html`: `autocorrect="off" autocapitalize="off"` on five fields; the hint under the editor arguments
+  says "such as -warp on a Windows PC without a GPU".
+- `tests/run_test.py` and `desktop/test/window_test.mjs`: one block of system differences at the top. The Windows
+  values are the ones that were there. **Both must be rerun on Windows.**
+- `Cargo.toml`, `desktop/Cargo.toml`, `Cargo.lock`: macOS-only dependencies (`security-framework`, `objc2`, `block2`).
+- `README.md`, `.github/workflows/app.yml` (script syntax checks on both runners).
+- Plugin: `JournalRecoveryTest.cpp`, the Windows case inside `#if PLATFORM_WINDOWS`, unchanged. Rerun the plugin suite.
+
 Checked from the Mac: `cargo check` and clippy for `x86_64-pc-windows-msvc` pass for the core crate. They do not work for the
 desktop crate (its resource compiler is missing here), so that crate's Windows build is checked by CI only.
+
+### Done when, on macOS
+
+| Condition | True? | Evidence, from the final code |
+|---|---|---|
+| `kismet restart` completes 10 times in a row, each ending in Ready, times recorded | Yes | 10 of 10, table above |
+| Killing the editor is reported as Crashed within 5 seconds | Yes | 0.10 s for kismet's own editor, 0.10 s for an adopted one (`SIGKILL`, exit code 137); 1.8 s for an editor that crashes by itself |
+| `kismet run` passes the restart case and the compile error, editor killed, app killed and cancel cases | **Only with the stand-in host** | `tests/run_test.py`: 8 of 8 and the key check. The real host does not exist on macOS |
+| The same run works from the installed .app | **Only with the stand-in host** | `window_test.mjs` against `~/Applications/Kismet.app`: 12 passed, 1 skipped (Browse) |
+| The plugin suite passes here | Yes, after one change to a test | 1331 of 1331 |
+| The Rust tests pass here | Yes | 58 of 58; 150 runs in a row without a failure |
+| Both CI jobs pass on the last push | See the last line of this section | |
 
 ### Decisions to review
 
@@ -250,6 +344,20 @@ desktop crate (its resource compiler is missing here), so that crate's Windows b
 9. **CI uses action tags, as `main` does.** The unmerged branch `ci/pin-actions` would pin them to commit SHAs.
 10. **Tests split by system.** Inputs only one system reads as paths run on that system only, with `cfg` in the test code.
 11. **The linker's diagnostics have the code `ld`**, and clang errors have none. The model sees an empty `code`.
+12. **Milestone 3 was stopped, and a stand-in host was written** to go on with 4 and 5. It makes the app's side testable
+    on a Mac without a source engine, also in future; the cost is a second, small implementation of the protocol that
+    can drift from the host. The alternative was to stop 4 and 5 as well.
+13. **A test server inside the shipped app.** `debug_macos.rs` is compiled into the macOS app and does nothing unless
+    `KISMET_DESKTOP_DEBUG_PORT` is set. With it set, anything on this machine can run scripts in the window. WebView2 has
+    the same switch on Windows. It could be a cargo feature that the installer leaves out.
+14. **Text substitution is off for the whole window on macOS** (quotes, dashes, replacements, spelling correction), not
+    only where code is typed.
+15. **A hidden window draws from a timer.** Used on both systems, though only macOS needed it.
+16. **`posix_spawn` only.** No code in `platform/macos` may use `pre_exec`. A comment says so; nothing enforces it.
+17. **An app without the host can be built**, with `KISMET_WITHOUT_AGENT_HOST=1`. By default the script refuses.
+18. **The plugin test was changed, not the plugin.** See "The plugin on macOS".
+19. **The Rust on this Mac was updated** to the CI runner's version (1.100), per user, through rustup.
+20. **Milestone 2 was pushed with a red macOS CI job** (a lint the older local Rust did not have). The next push fixed it.
 
 ## Done when
 
