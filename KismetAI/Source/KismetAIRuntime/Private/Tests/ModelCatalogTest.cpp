@@ -105,7 +105,7 @@ bool FModelCatalog_NewLineupIsListed::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("%s is in the picker"), Id), Listed.Contains(Id));
 	}
 	for (const TCHAR* Id : { TEXT("claude-fable-5-1"), TEXT("claude-opus-4-8"), TEXT("claude-sonnet-4-6"), TEXT("claude-haiku-4-5-20251001"), TEXT("gpt-5.5"),
-		TEXT("gpt-6-astra"), TEXT("gpt-6.2-astra"), TEXT("gpt-6.1-sol"), TEXT("gpt-6-sol"), TEXT("gemini-4-argon"), TEXT("claude-mythos-5-2") })
+		TEXT("gpt-6-astra"), TEXT("gpt-6.2-astra"), TEXT("gpt-6.1-sol"), TEXT("gpt-6-sol"), TEXT("claude-mythos-5-2") })
 	{
 		TestFalse(FString::Printf(TEXT("%s is no longer a picker row"), Id), Listed.Contains(Id));
 		TestEqual(FString::Printf(TEXT("%s still resolves for saved settings"), Id),
@@ -117,7 +117,13 @@ bool FModelCatalog_NewLineupIsListed::RunTest(const FString& Parameters)
 	TestEqual(TEXT("astra -> GPT-6.3 Astra"), FKismetAIAgent::ResolveModelAlias(TEXT("astra")), FString(TEXT("gpt-6.3-astra")));
 	TestEqual(TEXT("sol -> GPT-6.2 Sol"), FKismetAIAgent::ResolveModelAlias(TEXT("sol")), FString(TEXT("gpt-6.2-sol")));
 	TestEqual(TEXT("gemini -> Gemini 4 Carbon"), FKismetAIAgent::ResolveModelAlias(TEXT("gemini")), FString(TEXT("gemini-4-carbon")));
-	TestEqual(TEXT("argon still names Argon"), FKismetAIAgent::ResolveModelAlias(TEXT("argon")), FString(TEXT("gemini-4-argon")));
+	// Google refuses gemini-4-argon for new projects (404), so a saved Argon runs as Carbon.
+	for (const TCHAR* Argon : { TEXT("argon"), TEXT("gemini-4-argon") })
+	{
+		TestEqual(FString(Argon) + TEXT(" -> Gemini 4 Carbon"), FKismetAIAgent::ResolveModelAlias(Argon), FString(TEXT("gemini-4-carbon")));
+	}
+	TestEqual(TEXT("Argon through OpenRouter keeps its own id"),
+		FKismetAIAgent::ResolveModelAlias(TEXT("google/gemini-4-argon")), FString(TEXT("google/gemini-4-argon")));
 	TestEqual(TEXT("gpt-6-sol is its own model"), FKismetAIAgent::ResolveModelAlias(TEXT("gpt-6-sol")), FString(TEXT("gpt-6-sol")));
 	TestEqual(TEXT("mythos stays on Mythos 5"), FKismetAIAgent::ResolveModelAlias(TEXT("mythos")), FString(TEXT("claude-mythos-5")));
 	TestEqual(TEXT("mythos-5.2 -> Mythos 5.2"), FKismetAIAgent::ResolveModelAlias(TEXT("mythos-5.2")), FString(TEXT("claude-mythos-5-2")));
@@ -241,8 +247,7 @@ bool FModelCatalog_CurrentPrices::RunTest(const FString& Parameters)
 	TestEqual(TEXT("GPT-6 Sol cache read"), FKismetAIAgent::GetModelCost(TEXT("gpt-6-sol")).CacheReadPerMillion, 0.2);
 	TestEqual(TEXT("Gemini 4 Neon output"), FKismetAIAgent::GetModelCost(TEXT("gemini-4-neon")).OutputPerMillion, 15.0);
 	TestEqual(TEXT("Gemini 4 Hydrogen input"), FKismetAIAgent::GetModelCost(TEXT("gemini-4-hydrogen")).InputPerMillion, 1.5);
-	TestEqual(TEXT("Gemini 4 Carbon matches Argon"), FKismetAIAgent::GetModelCost(TEXT("gemini-4-carbon")).OutputPerMillion,
-		FKismetAIAgent::GetModelCost(TEXT("gemini-4-argon")).OutputPerMillion);
+	TestEqual(TEXT("Gemini 4 Carbon output"), FKismetAIAgent::GetModelCost(TEXT("gemini-4-carbon")).OutputPerMillion, 20.0);
 	TestEqual(TEXT("Mythos 5.2 output"), FKismetAIAgent::GetModelCost(TEXT("claude-mythos-5-2")).OutputPerMillion, 40.0);
 	TestEqual(TEXT("MiniMax M4 output"), FKismetAIAgent::GetModelCost(TEXT("MiniMax-M4")).OutputPerMillion, 3.1);
 	return true;

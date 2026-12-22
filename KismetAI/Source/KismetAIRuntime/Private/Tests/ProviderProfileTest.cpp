@@ -232,7 +232,7 @@ bool FProviderProfile_Endpoints::RunTest(const FString& Parameters)
 		TestEqual(TEXT("ollama endpoint"), MakeProviderForConfig(Cfg)->GetEndpointUrl(Cfg), FString(TEXT("http://localhost:11434/v1/messages")));
 	}
 	{
-		const FKismetAIAgentConfig Cfg = ConfigFor(TEXT("gemini-4-argon"));
+		const FKismetAIAgentConfig Cfg = ConfigFor(TEXT("gemini-4-carbon"));
 		TestEqual(TEXT("gemini endpoint (Chat Completions)"), MakeProviderForConfig(Cfg)->GetEndpointUrl(Cfg),
 			FString(TEXT("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")));
 	}
@@ -466,8 +466,8 @@ bool FProviderProfile_ModelListEndpoints::RunTest(const FString& Parameters)
 		FCase{ TEXT("deepseek"), TEXT("openai"), TEXT("https://api.deepseek.com/models") },
 		FCase{ TEXT("moonshot"), TEXT("openai"), TEXT("https://api.moonshot.ai/v1/models") },
 		FCase{ TEXT("openrouter"), TEXT("openrouter"), TEXT("https://openrouter.ai/api/v1/models") },
-		FCase{ TEXT("zai"), TEXT(""), TEXT("") },
-		FCase{ TEXT("minimax"), TEXT(""), TEXT("") } })
+		FCase{ TEXT("zai"), TEXT("openai"), TEXT("https://api.z.ai/api/paas/v4/models") },
+		FCase{ TEXT("minimax"), TEXT("openai"), TEXT("https://api.minimax.io/v1/models") } })
 	{
 		const FKismetAIProviderProfile& Profile = RequireProfile(*this, Case.Id);
 		FKismetAIAgentConfig Cfg = ConfigFor(TEXT("claude-opus-5-5"));
@@ -483,7 +483,7 @@ bool FProviderProfile_ModelListEndpoints::RunTest(const FString& Parameters)
 		TestFalse(FString(Local) + TEXT(": has a list for discovery"), RequireProfile(*this, Local).ModelsUrl.IsEmpty());
 	}
 
-	FKismetAIAgentConfig Cfg = ConfigFor(TEXT("gemini-4-argon"));
+	FKismetAIAgentConfig Cfg = ConfigFor(TEXT("gemini-4-carbon"));
 	Cfg.ProviderKeys.Add(TEXT("google"), TEXT("g-key"));
 	const FString Google = FString::Join(KismetAIProviders::BuildModelsHeaders(Cfg, RequireProfile(*this, TEXT("google"))), TEXT("\n"));
 	TestEqual(TEXT("Gemini's native list takes x-goog-api-key"), Google, FString(TEXT("x-goog-api-key: g-key")));

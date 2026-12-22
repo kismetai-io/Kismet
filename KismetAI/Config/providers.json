@@ -1,6 +1,6 @@
 {
 	"schema_version": 1,
-	"_comment": "Provider profiles: where a request goes and how it authenticates. A model's 'provider' in models.json names one of these; a run can also pick a profile explicitly. 'key_slot' names the encrypted key file (~/.kismet/<slot>_key.enc) and the in-memory key; the anthropic/openai/minimax slots are the same files KismetAI has always used. Base URLs: a user override in settings wins, then 'base_url_env', then 'base_url'. Endpoints checked 2026-11-06 against each vendor's docs. 'models_url' / 'models_format' name the model list the picker refreshes from at runtime ({base} = resolved base URL, {origin} = its scheme://host); list endpoints checked 2026-11-25. Z.ai and MiniMax publish no documented list, so they keep the curated rows. 'balance_url' / 'balance_format' name a free balance endpoint the pre-run check reads to catch an empty account (DeepSeek, Moonshot and OpenRouter key limits; checked 2026-12-13); 'billing_url' is where the user adds credit.",
+	"_comment": "Provider profiles: where a request goes and how it authenticates. A model's 'provider' in models.json names one of these; a run can also pick a profile explicitly. 'key_slot' names the encrypted key file (~/.kismet/<slot>_key.enc) and the in-memory key; the anthropic/openai/minimax slots are the same files KismetAI has always used. Base URLs: a user override in settings wins, then 'base_url_env', then 'base_url'. Endpoints checked 2026-11-06 against each vendor's docs. 'models_url' / 'models_format' name the model list the picker refreshes from at runtime ({base} = resolved base URL, {origin} = its scheme://host); list endpoints checked 2026-11-25. Z.ai and MiniMax added 2026-12-22: MiniMax documents its list (platform.minimax.io/docs/api-reference/models/openai/list-models); Z.ai does not, but the endpoint answers and names every catalog GLM row. 'balance_url' / 'balance_format' name a free balance endpoint the pre-run check reads to catch an empty account (DeepSeek, Moonshot and OpenRouter key limits; checked 2026-12-13); 'billing_url' is where the user adds credit.",
 	"providers": [
 		{
 			"id": "anthropic",
@@ -78,7 +78,9 @@
 			"key_slot": "zai",
 			"key_env": "ZAI_API_KEY",
 			"auth": "x-api-key+bearer",
-			"key_url": "https://z.ai/manage-apikey/apikey-list"
+			"key_url": "https://z.ai/manage-apikey/apikey-list",
+			"models_url": "{origin}/api/paas/v4/models",
+			"models_format": "openai"
 		},
 		{
 			"id": "moonshot",
@@ -108,7 +110,9 @@
 			"key_env": "MINIMAX_API_KEY",
 			"auth": "bearer",
 			"system_as_string": true,
-			"key_url": "https://platform.minimax.io/user-center/basic-information/interface-key"
+			"key_url": "https://platform.minimax.io/user-center/basic-information/interface-key",
+			"models_url": "{origin}/v1/models",
+			"models_format": "openai"
 		},
 		{
 			"id": "openrouter",

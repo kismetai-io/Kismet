@@ -23,8 +23,9 @@ catalog rows that belong to the openrouter profile.
 
 Only list endpoints are called (GET, read-only). A list shows what one key can see:
 a model missing from one account's list can still exist for another key tier or
-region, and a listed model can still be refused for another account. Read the
-report with that in mind.
+region, and a listed model can still be refused for another account (Google kept
+listing gemini-4-argon to existing projects after refusing it to new ones). Read
+the report with that in mind, and check the vendors' deprecation pages too.
 
 Keys come from the environment variables named by each profile's "key_env"
 (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, ...). They are sent only to that
@@ -63,14 +64,6 @@ REPO = Path(__file__).resolve().parent.parent
 CONFIG = REPO / "KismetAI" / "Config"
 OPENROUTER_LIST = "https://openrouter.ai/api/v1/models"
 TIMEOUT_SECONDS = 30
-
-# Profiles whose providers.json entry has no models_url, with the list endpoint
-# their vendor documents. Checked the same way, with the profile's key.
-EXTRA_LIST_URLS: dict[str, tuple[str, str]] = {
-    # id: (url, format)
-    "zai": ("https://api.z.ai/api/paas/v4/models", "openai"),
-    "minimax": ("https://api.minimax.io/v1/models", "openai"),
-}
 
 
 @dataclass
@@ -195,7 +188,7 @@ def compare(report: ProviderReport, entries: list[dict[str, Any]], live: list[Li
     known = set()
     for entry in entries:
         names = [entry["id"], *entry.get("ids", [])]
-        known.update(name.lower() for name in names)
+        known.update(name.lower() for name in [*names, *entry.get("aliases", [])])
         families.add(family(entry["id"]))
         match = next((by_id[name.lower()] for name in names if name.lower() in by_id), None)
         label = f"{entry['id']}{' (picker)' if entry.get('picker') else ''}"
@@ -261,9 +254,6 @@ def main() -> int:
         report = ProviderReport(pid)
         reports.append(report)
         url_template, fmt = profile.get("models_url"), profile.get("models_format")
-        if not url_template and pid in EXTRA_LIST_URLS:
-            url_template, fmt = EXTRA_LIST_URLS[pid]
-            report.note = "list URL from check_models.py, not providers.json"
         if not url_template or not fmt:
             report.note = "no list endpoint known"
             continue
