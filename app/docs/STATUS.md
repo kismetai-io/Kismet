@@ -322,7 +322,7 @@ desktop crate (its resource compiler is missing here), so that crate's Windows b
 | The same run works from the installed .app | **Only with the stand-in host** | `window_test.mjs` against `~/Applications/Kismet.app`: 12 passed, 1 skipped (Browse) |
 | The plugin suite passes here | Yes, after one change to a test | 1331 of 1331 |
 | The Rust tests pass here | Yes | 58 of 58; 150 runs in a row without a failure |
-| Both CI jobs pass on the last push | See the last line of this section | |
+| Both CI jobs pass on the last push | Yes | Run 50948034411 on `483899f`: Windows and macOS jobs passed. The commit after it changes only this line |
 
 ### Decisions to review
 
