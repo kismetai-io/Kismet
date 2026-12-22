@@ -8,10 +8,12 @@
 pub mod secrets;
 
 use crate::cancel::Cancel;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Write};
+use std::ffi::{CString, OsStr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -96,7 +98,11 @@ impl Process {
     }
 
     fn from_child(child: &Child) -> Process {
-        let pid = child.id();
+        Process::own_child(child.id())
+    }
+
+    /// A process that this one started, and so must collect.
+    fn own_child(pid: u32) -> Process {
         let created = bsd_info(pid).map_or(0, |i| started(&i));
         Process { id: ProcessId { pid, created }, child: true, watch: None, status: Mutex::new(None) }
     }
@@ -285,26 +291,62 @@ pub fn kill(pid: u32, _exit_code: u32) {
 // ── starting processes ──────────────────────────────────────────────────────
 
 /// Starts a process that outlives this one and its terminal: its own session,
-/// no standard streams. A folder in use is no obstacle here, but `cwd` is kept
-/// the same as on Windows.
+/// no standard streams, and none of this process's open files. A folder in use
+/// is no obstacle here, but `cwd` is kept the same as on Windows.
 pub fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> Result<Process> {
-    let mut command = Command::new(program);
-    command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    unsafe {
-        command.pre_exec(|| if libc::setsid() < 0 { Err(Error::last_os_error()) } else { Ok(()) });
+    /// POSIX_SPAWN_SETSID, which the libc crate does not name for macOS.
+    const SETSID: libc::c_int = 0x0400;
+    let text = |part: &OsStr| CString::new(part.as_bytes()).context("a command line cannot hold a NUL");
+    let (program, cwd) = (text(program.as_os_str())?, text(cwd.as_os_str())?);
+    let mut words = vec![program.clone()];
+    for arg in args {
+        words.push(text(OsStr::new(arg))?);
     }
-    let child = start(&mut command)?;
-    Ok(Process::from_child(&child))
+    let mut argv: Vec<*mut libc::c_char> = words.iter().map(|word| word.as_ptr().cast_mut()).collect();
+    argv.push(std::ptr::null_mut());
+    let mut pid = 0;
+    let error = unsafe {
+        let mut attributes: libc::posix_spawnattr_t = std::mem::zeroed();
+        let mut files: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+        libc::posix_spawnattr_init(&mut attributes);
+        libc::posix_spawn_file_actions_init(&mut files);
+        libc::posix_spawnattr_setflags(&mut attributes, (SETSID | libc::POSIX_SPAWN_CLOEXEC_DEFAULT) as libc::c_short);
+        for (fd, mode) in [(0, libc::O_RDONLY), (1, libc::O_WRONLY), (2, libc::O_WRONLY)] {
+            libc::posix_spawn_file_actions_addopen(&mut files, fd, c"/dev/null".as_ptr(), mode, 0);
+        }
+        libc::posix_spawn_file_actions_addchdir_np(&mut files, cwd.as_ptr());
+        let error = {
+            let _one = one_at_a_time();
+            libc::posix_spawn(&mut pid, program.as_ptr(), &files, &attributes, argv.as_ptr(), *libc::_NSGetEnviron())
+        };
+        libc::posix_spawn_file_actions_destroy(&mut files);
+        libc::posix_spawnattr_destroy(&mut attributes);
+        error
+    };
+    if error != 0 {
+        return Err(Error::from_raw_os_error(error).into());
+    }
+    Ok(Process::own_child(pid as u32))
 }
 
 /// Starts every process of this layer, one at a time. macOS cannot make a pipe
 /// that is closed in a new program from its first moment (there is no pipe2), so
-/// a process forked by another thread just then would keep the pipe open for as
+/// a process started by another thread just then would keep the pipe open for as
 /// long as it lives. A guard, or the agent host, would then never see this
 /// process end.
-fn start(command: &mut Command) -> std::io::Result<Child> {
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Starts a command. Nothing here may give a command a `pre_exec` step: without
+/// one the standard library starts it with posix_spawn. With one it forks, and a
+/// fork of a process with several threads can die on macOS before it gets to the
+/// program: the system's own handlers in the new process stop it when another
+/// thread held one of their locks (seen here as a child that ended at once with
+/// SIGKILL, and a crash report that names `_notify_fork_child`).
+fn start(command: &mut Command) -> std::io::Result<Child> {
+    let _one = one_at_a_time();
     command.spawn()
 }
 
@@ -396,10 +438,8 @@ impl Guard {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // Its own session: what ends the group, or a terminal, must not end the guard first.
-        unsafe {
-            command.pre_exec(|| if libc::setsid() < 0 { Err(Error::last_os_error()) } else { Ok(()) });
-        }
+        // Its own group: what ends the job's group, or Ctrl+C in a terminal, must not end the guard first.
+        command.process_group(0);
         let mut child = start(&mut command).ok()?;
         let pipe = child.stdin.take();
         Some(Guard { child, pipe })
@@ -430,10 +470,8 @@ impl Job {
     }
 
     fn join(&self, command: &mut Command) {
-        let group = self.group.lock().unwrap().unwrap_or(0);
-        unsafe {
-            command.pre_exec(move || if libc::setpgid(0, group) < 0 { Err(Error::last_os_error()) } else { Ok(()) });
-        }
+        // 0 makes a new group, named after the process.
+        command.process_group(self.group.lock().unwrap().unwrap_or(0));
     }
 
     fn started(&self, child: &Child) {
@@ -882,6 +920,16 @@ mod tests {
         let process = spawn_detached(Path::new("/bin/sh"), &args, &std::env::temp_dir()).unwrap();
         assert!(process.wait(Some(Duration::from_secs(5))));
         assert_eq!(process.exit_code(), 0);
+
+        // In a session of its own, in the folder it was given, with its arguments.
+        let folder = std::env::temp_dir().canonicalize().unwrap();
+        let args = ["-c", "test \"$(pwd -P)\" = \"$1\" && sleep 60", "sh", &folder.to_string_lossy()].map(String::from);
+        let process = spawn_detached(Path::new("/bin/sh"), &args, &folder).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(process.is_running(), "the folder and the arguments arrived");
+        assert_eq!(unsafe { libc::getsid(process.id.pid as i32) }, process.id.pid as i32);
+        kill(process.id.pid, 1);
+        assert!(process.wait(Some(Duration::from_secs(5))));
     }
 
     #[test]
