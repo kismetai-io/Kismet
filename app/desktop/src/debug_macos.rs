@@ -1,9 +1,10 @@
 //! For test/window_test.mjs on macOS, and only when KISMET_DESKTOP_DEBUG_PORT is
-//! set. WKWebView has no debugging port, so this serves two requests on 127.0.0.1:
+//! set. WKWebView has no debugging port, so this serves three requests on 127.0.0.1:
 //!
 //!   POST /eval    the body is a JavaScript expression; the answer is JSON,
 //!                 {"value": …} or {"error": "…"}. A promise is awaited.
 //!   GET  /shot    the page as a PNG, drawn by the web view itself.
+//!   POST /size    "width,height" of the page in points, for the narrow layouts.
 //!
 //! Neither needs a permission: nothing outside this app's own window is read.
 
@@ -17,7 +18,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
-use tauri::WebviewWindow;
+use tauri::{LogicalSize, WebviewWindow};
 
 /// NSBitmapImageFileTypePNG
 const PNG: usize = 4;
@@ -53,6 +54,11 @@ fn answer(window: &WebviewWindow, stream: TcpStream) -> std::io::Result<()> {
     let (kind, data) = match request.split(' ').nth(1) {
         Some("/eval") => ("application/json", evaluate(window, &String::from_utf8_lossy(&body)).into_bytes()),
         Some("/shot") => ("image/png", snapshot(window).unwrap_or_default()),
+        Some("/size") => {
+            let size = String::from_utf8_lossy(&body).split_once(',').and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
+            let done = size.is_some_and(|(w, h): (f64, f64)| window.set_size(LogicalSize::new(w, h)).is_ok());
+            ("application/json", done.to_string().into_bytes())
+        }
         _ => ("text/plain", Vec::new()),
     };
     let mut stream = stream;

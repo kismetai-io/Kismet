@@ -10,6 +10,7 @@ use crate::monitor;
 use crate::output::Sink;
 use crate::project::Project;
 use crate::platform::{self, ProcessId};
+use crate::undo::Undo;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -46,7 +47,13 @@ impl Reply {
 
 pub type Observer = Arc<dyn Fn(Value) + Send + Sync>;
 
+/// Asks a person whether a tool may run. Waits for the answer, or for the cancel.
+pub type Approve = Arc<dyn Fn(&str, &Cancel) -> bool + Send + Sync>;
+
 pub struct Tools {
+    pub approve: Option<Approve>,
+    /// Where the run's changes to files are recorded.
+    pub undo: Option<Arc<Undo>>,
     project: Project,
     files: Files,
     editor_args: Vec<String>,
@@ -128,7 +135,7 @@ the editor is Ready. An EDITOR_NOT_READY result names the state, and restart_edi
 
 impl Tools {
     pub fn new(project: &Project, editor_args: Vec<String>, observe: Observer) -> Result<Tools> {
-        Ok(Tools { files: Files::new(project.dir())?, project: project.clone(), editor_args, observe, grant: Mutex::new(None) })
+        Ok(Tools { approve: None, undo: None, files: Files::new(project.dir())?, project: project.clone(), editor_args, observe, grant: Mutex::new(None) })
     }
 
     pub fn call(&self, origin: &str, name: &str, args: &Value, cancel: &Cancel) -> Reply {
@@ -142,14 +149,23 @@ impl Tools {
             Ok(text) => Reply::text(text),
             Err(error) => Reply::failed("FILE_ERROR", &format!("{error:#}"), json!({})),
         };
+        let allowed = name != "restart_editor" || self.approve.as_ref().is_none_or(|ask| ask(name, cancel));
         match name {
             "read_file" => file(self.files.read(text("path"), number("offset", 1), number("limit", 1500))),
             "search_files" => file(self.files.search(args["pattern"].as_str(), text("folder"), text("glob"), flag("ignore_case"))),
-            "edit_file" => file(self.files.edit(text("path"), text("old_text"), text("new_text"), flag("replace_all"))),
+            "edit_file" => file(self.changing(text("path"), || self.files.edit(text("path"), text("old_text"), text("new_text"), flag("replace_all")))),
             "write_file" if !args["content"].is_string() => file(Err(anyhow!("content is missing"))),
-            "write_file" => file(self.files.write(text("path"), text("content"))),
+            "write_file" => file(self.changing(text("path"), || self.files.write(text("path"), text("content")))),
             "editor_status" => self.command(cancel, "STATUS_FAILED", |s| s.try_ready().map(|_| json!({}))),
             "build_project" => self.locked(cancel, "BUILD_FAILED", |s| Ok(json!({ "seconds": round(s.build()?) }))),
+            // The run was stopped while the question was open: that is no answer.
+            "restart_editor" if !allowed && cancel.is_set() => Reply::not_started("STOPPED", "The run was stopped before the user answered.", json!({})),
+            "restart_editor" if !allowed => Reply::not_started(
+                "DECLINED",
+                "The user did not allow the rebuild and restart. Do not try it again and do not work around it. \
+                 Say what is done and what is left, and end your turn.",
+                json!({}),
+            ),
             "restart_editor" => {
                 // Losing the user's unsaved work is not the model's decision.
                 let unsaved = if flag("save") { Unsaved::Save } else { Unsaved::Refuse };
@@ -162,6 +178,16 @@ impl Tools {
             "run_tests" => self.locked(cancel, "TESTS_FAILED", |s| s.test(text("filter")).map(|_| json!({}))),
             _ => Reply::not_started("UNKNOWN_TOOL", &format!("there is no tool '{name}'"), json!({})),
         }
+    }
+
+    /// Records the file's text around a change that worked.
+    fn changing(&self, path: &str, work: impl FnOnce() -> Result<String>) -> Result<String> {
+        let before = self.files.current(path).ok();
+        let done = work()?;
+        if let (Some(undo), Some(before), Ok(after)) = (&self.undo, before, self.files.current(path)) {
+            undo.note(self.files.name(path), before, after);
+        }
+        Ok(done)
     }
 
     /// A supervisor command that changes the editor, one at a time with the
@@ -406,6 +432,22 @@ mod tests {
         assert_eq!(report["diagnostics"][0]["line"], 77, "errors come first");
         let shown = report["diagnostics"].as_array().unwrap().len();
         assert_eq!(report["diagnostics_not_shown"], 41 - shown);
+    }
+
+    #[test]
+    fn a_restart_the_user_refuses_does_not_start() {
+        let (project, dir) = project("declined");
+        let mut tools = tools(&project);
+        tools.approve = Some(Arc::new(|tool, _| tool != "restart_editor"));
+        let reply = tools.call("app", "restart_editor", &json!({}), &Cancel::default());
+        assert_eq!((reply.error_code.as_deref(), reply.not_started), (Some("DECLINED"), true));
+        let stopped = Cancel::default();
+        stopped.set();
+        assert_eq!(tools.call("app", "restart_editor", &json!({}), &stopped).error_code.as_deref(), Some("STOPPED"), "no answer is not a refusal");
+        tools.approve = Some(Arc::new(|_, _| true));
+        let reply = tools.call("app", "restart_editor", &json!({}), &Cancel::default());
+        assert_eq!(reply.error_code.as_deref(), Some("RESTART_FAILED"), "allowed, and this project has no engine");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

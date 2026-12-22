@@ -7,7 +7,9 @@ use crate::host::Host;
 use crate::project::{read_json, Project};
 use crate::secrets;
 use crate::store::{now, Store};
-use crate::tools::{self, Observer, Tools};
+use crate::sessions;
+use crate::tools::{self, Approve, Observer, Tools};
+use crate::undo::Undo;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -24,6 +26,10 @@ pub struct Request {
     /// Continue this conversation.
     pub session: Option<String>,
     pub read_only: bool,
+    /// Asked before the agent rebuilds and restarts the editor. None: it may, as on the command line.
+    pub approve: Option<Approve>,
+    /// The environment variable that may hold the provider's key, after the key store.
+    pub key_env: Option<String>,
     pub settings: Settings,
 }
 
@@ -48,9 +54,15 @@ pub fn last_session(store: &Store) -> Option<String> {
     read_json(&store.dir.join("last-run.json")).ok()?["session"].as_str().map(String::from)
 }
 
-fn config(settings: &Settings) -> Value {
-    let key = std::env::var("KISMET_API_KEY").ok().or_else(|| secrets::load(&settings.provider)).unwrap_or_default();
-    json!({ "provider": settings.provider, "model": settings.model, "base_url": settings.base_url, "api_key": key })
+fn config(request: &Request) -> Value {
+    let settings = &request.settings;
+    let from_env = || request.key_env.as_ref().and_then(|name| std::env::var(name).ok());
+    let key = std::env::var("KISMET_API_KEY").ok().or_else(|| secrets::load(&settings.provider)).or_else(from_env).unwrap_or_default();
+    let mut config = json!({ "provider": settings.provider, "model": settings.model, "base_url": settings.base_url, "api_key": key });
+    if !settings.effort.is_empty() {
+        config["effort"] = settings.effort.as_str().into();
+    }
+    config
 }
 
 /// The next event must be this one.
@@ -74,7 +86,14 @@ pub fn run(project: &Project, request: &Request, cancel: &Cancel, observe: Obser
     // Released by the system when this process ends, however it ends.
     let _lock = crate::platform::open_exclusive(&store.dir.join("run.lock")).context("another run is active for this project")?;
 
-    let tools = Arc::new(Tools::new(project, request.settings.editor_args.clone(), observe.clone())?);
+    let turn = match &request.session {
+        Some(id) => sessions::read(project, id).map_or(0, |rows| rows.iter().filter(|r| r["kind"] == "user").count()),
+        None => 0,
+    };
+    let undo = Arc::new(Undo::new(store.clone(), turn));
+    let mut tools = Tools::new(project, request.settings.editor_args.clone(), observe.clone())?;
+    (tools.approve, tools.undo) = (request.approve.clone(), Some(undo.clone()));
+    let tools = Arc::new(tools);
     let (sender, events) = channel();
     let host = Host::start(sender)?;
     Host::check_hello(&expect(&events, "hello")?)?;
@@ -87,7 +106,7 @@ pub fn run(project: &Project, request: &Request, cancel: &Cancel, observe: Obser
     expect(&events, "ready")?;
     let id = format!("{:.0}", now() * 1000.0);
     let mut start = json!({
-        "type": "start", "run": id, "message": request.prompt, "config": config(&request.settings), "read_only": request.read_only,
+        "type": "start", "run": id, "message": request.prompt, "config": config(request), "read_only": request.read_only,
     });
     if let Some(session) = &request.session {
         start["session"] = session.as_str().into();
@@ -125,6 +144,7 @@ pub fn run(project: &Project, request: &Request, cancel: &Cancel, observe: Obser
         match event["event"].as_str().unwrap_or_default() {
             "started" => {
                 finished.session = text("session");
+                undo.started(&finished.session);
                 let last = json!({ "session": finished.session }).to_string();
                 let _ = std::fs::write(store.dir.join("last-run.json"), last);
             }

@@ -83,6 +83,11 @@ pub fn read_json(path: &Path) -> Result<Value> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).with_context(|| format!("{} is not valid JSON", path.display()))
 }
 
+/// Whether an engine with this version is on this computer.
+pub fn engine_installed(version: &str) -> bool {
+    !version.is_empty() && resolve_engine(version, Path::new("")).is_ok()
+}
+
 /// Where the system records engines is the platform's business.
 fn resolve_engine(association: &str, project_dir: &Path) -> Result<PathBuf> {
     let is_engine = |dir: &PathBuf| platform::build_script(dir).is_file();

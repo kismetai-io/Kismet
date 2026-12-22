@@ -6,8 +6,8 @@ side of a run (tools, supervisor, cancel, resume) can be tried where the real ho
 Program target needs an engine built from source. A result with this program says nothing about the
 real host. Point the app at it with KISMET_AGENT_HOST. Standard library only.
 
-An answer that breaks off is asked for again, twice at most. What it leaves out: other retries, context management, read-only runs, the runtime's own tools and its
-checks on a result, and every provider but one.
+An answer that breaks off is asked for again, twice at most. What it leaves out: other retries, context management, read-only runs, the runtime's own tools except the list of
+steps (update_todos), its checks on a result, and every provider but one. Its token numbers are what the provider reported, without a cost.
 """
 import http.client
 import json
@@ -45,6 +45,7 @@ class Run:
         self.journal = Path(host.sessions) / f"{self.session}.jsonl"
         self.messages = []
         self.unsaved = []
+        self.usage, self.turn = {}, 0
         self.prompt = message.get("message") or ""
 
     def record(self, **entry):
@@ -102,6 +103,7 @@ class Run:
                 if not raw.startswith(b"data:"):
                     continue
                 event = json.loads(raw[5:])
+                self.usage.update({k: v for k, v in (event.get("usage") or event.get("message", {}).get("usage") or {}).items() if v})
                 if event["type"] == "content_block_start":
                     block = dict(event["content_block"], json="")
                 elif event["type"] == "content_block_delta" and event["delta"]["type"] == "text_delta":
@@ -112,12 +114,24 @@ class Run:
                 elif event["type"] == "content_block_stop" and block and block["type"] == "tool_use":
                     calls.append({"type": "tool_use", "id": block["id"], "name": block["name"], "input": json.loads(block["json"] or "{}")})
                 elif event["type"] == "message_stop":
+                    self.count_tokens()
                     return text, calls
         raise OSError("the answer ended early")
+
+    def count_tokens(self):
+        """What the runtime reports after each answer, as an event and in the journal."""
+        self.turn += 1
+        used, written = self.usage.get("input_tokens", 0), self.usage.get("output_tokens", 0)
+        stats = {"input": used, "output": written, "cost_basis": "unavailable", "turn": self.turn, "context_used": used + written}
+        self.agent("token_stats", **stats)
+        self.record(type="token_stats", **stats)
 
     def use_tool(self, call):
         """The app's answer to one call. None when cancelled."""
         self.agent("tool_call", tool_use_id=call["id"], tool=call["name"], args=call["input"])
+        if call["name"] == "update_todos":  # The runtime keeps this one itself.
+            self.agent("tool_result", tool_use_id=call["id"], result='{"success":true}', is_error=False)
+            return {"tool_use_id": call["id"], "content": '{"success":true}', "is_error": False}
         origin = "app" if any(t["name"] == call["name"] for t in self.host.tools) else "editor"
         with self.waiting:
             self.call = f"c{len(self.messages)}-{call['id'][-6:]}"

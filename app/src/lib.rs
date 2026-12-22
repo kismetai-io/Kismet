@@ -4,10 +4,12 @@
 pub mod cancel;
 pub mod commands;
 pub mod diagnostics;
+pub mod discover;
 pub mod editor;
 pub mod files;
 pub mod home;
 pub mod host;
+pub mod local;
 pub mod machine;
 pub mod monitor;
 pub mod output;
@@ -18,3 +20,4 @@ pub mod secrets;
 pub mod sessions;
 pub mod store;
 pub mod tools;
+pub mod undo;

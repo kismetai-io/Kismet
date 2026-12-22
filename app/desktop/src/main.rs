@@ -5,15 +5,19 @@
 
 use kismet_core::cancel::Cancel;
 use kismet_core::commands::{Session, Unsaved};
-use kismet_core::home::{Attachment, Settings};
+use kismet_core::files::Files;
+use kismet_core::home::{Approvals, Attachment, Projects, Seen, Settings};
 use kismet_core::output::Sink;
-use kismet_core::project::{absolute, Project};
+use kismet_core::project::{absolute, engine_installed, Project};
 use kismet_core::run::{self, Request};
-use kismet_core::store::Store;
-use kismet_core::{monitor, secrets, sessions};
+use kismet_core::store::{now, Store};
+use kismet_core::tools::Approve;
+use kismet_core::{discover, editor as unreal, local, monitor, platform, secrets, sessions, undo};
 use serde_json::{json, Value};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder};
@@ -26,6 +30,7 @@ mod macos;
 
 const PROVIDERS: &str = include_str!("../../../KismetAI/Config/providers.json");
 const MODELS: &str = include_str!("../../../KismetAI/Config/models.json");
+const REPOSITORY: &str = "https://github.com/kismetai-io/Kismet";
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(1800);
 
 #[derive(Default)]
@@ -34,6 +39,18 @@ struct App {
     run: Mutex<Option<Cancel>>,
     /// Set while launch, quit or restart is active.
     editor: Mutex<Option<Cancel>>,
+    /// Set while a run waits for the user's answer to a rebuild.
+    approval: Mutex<Option<Sender<bool>>>,
+}
+
+impl App {
+    /// For what must not change under a run.
+    fn no_run(&self) -> Answer<()> {
+        if self.run.lock().unwrap().is_some() {
+            return Err("stop the run first".into());
+        }
+        Ok(())
+    }
 }
 
 type Answer<T> = Result<T, String>;
@@ -82,16 +99,123 @@ async fn browse(app: AppHandle) -> Answer<Option<String>> {
 /// Checks a project and, when nothing is missing, makes it the attached one.
 #[tauri::command]
 async fn attach(app: AppHandle, state: State<'_, App>, path: String) -> Answer<()> {
-    if state.run.lock().unwrap().is_some() {
-        return Err("stop the run first".into());
-    }
+    state.no_run()?;
     blocking(move || {
         let path = absolute(&PathBuf::from(path.trim().trim_matches('"'))).map_err(text)?;
         let project = Project::open(&path).map_err(text)?;
         Session::open(&project, events(&app), Cancel::default()).and_then(|mut s| s.attach()).map_err(text)?;
         // A project attached with its own plugin settings folder keeps it.
         let config_dir = Attachment::load().filter(|a| a.project == project.uproject).and_then(|a| a.config_dir);
-        Attachment { project: project.uproject.clone(), config_dir }.save().map_err(text)
+        Attachment { project: project.uproject.clone(), config_dir }.save().map_err(text)?;
+        let mut projects = Projects::load();
+        projects.seen.insert(project.uproject.clone(), Seen { opened: now() as u64, engine: project.engine_association });
+        projects.add(project.uproject);
+        projects.save().map_err(text)
+    })
+    .await
+}
+
+/// A folder as a person reads it: "~/Games/Shooter". Windows has no such short form.
+fn from_home(folder: &Path) -> String {
+    let short = if cfg!(windows) { None } else { platform::home_dir().ok().and_then(|home| folder.strip_prefix(home).ok().map(|rest| format!("~/{}", rest.display()))) };
+    short.unwrap_or_else(|| folder.display().to_string())
+}
+
+/// One row of a project list. Only the path is looked at: the file is not opened.
+fn row(path: &Path, attached: Option<&PathBuf>, engine: &str) -> Value {
+    json!({
+        "engine": engine,
+        "installed": engine.is_empty() || engine_installed(engine),
+        "path": path.display().to_string(),
+        "name": path.file_stem().unwrap_or_default().to_string_lossy(),
+        "folder": path.parent().map(from_home).unwrap_or_default(),
+        "attached": attached.is_some_and(|a| a == path),
+    })
+}
+
+/// The user's projects, the latest first. A project attached before this list existed is in it.
+fn known() -> Projects {
+    let mut projects = Projects::load();
+    if let Some(attached) = Attachment::load().map(|a| a.project).filter(|p| !projects.known.contains(p)) {
+        projects.known.push(attached);
+    }
+    projects
+}
+
+fn rows(projects: &Projects) -> Vec<Value> {
+    let attached = Attachment::load().map(|a| a.project);
+    let row = |path: &PathBuf| {
+        let seen = projects.seen.get(path).cloned().unwrap_or_default();
+        let mut row = row(path, attached.as_ref(), &seen.engine);
+        row["opened"] = json!(seen.opened);
+        row
+    };
+    projects.known.iter().map(row).collect()
+}
+
+#[tauri::command]
+fn projects() -> Vec<Value> {
+    rows(&known())
+}
+
+/// Adds projects to the list without attaching one. Nothing is added when one is not a project file.
+#[tauri::command]
+fn add_projects(paths: Vec<String>) -> Answer<Vec<Value>> {
+    let paths: Vec<PathBuf> = paths.iter().map(|p| PathBuf::from(p.trim().trim_matches('"'))).collect();
+    if let Some(bad) = paths.iter().find(|p| !p.is_absolute() || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("uproject"))) {
+        return Err(format!("{} is not a .uproject file", bad.display()));
+    }
+    let mut projects = known();
+    for path in paths.into_iter().rev() {
+        // The user has just chosen this file, so it may be read.
+        if let Ok(project) = Project::open(&path) {
+            projects.seen.entry(path.clone()).or_default().engine = project.engine_association;
+        }
+        projects.add(path);
+    }
+    projects.save().map_err(text)?;
+    Ok(rows(&projects))
+}
+
+/// Takes a project off the list. The project itself, and an attachment to it, stay.
+#[tauri::command]
+fn remove_project(path: String) -> Answer<Vec<Value>> {
+    let mut projects = known();
+    projects.remove(Path::new(&path));
+    projects.save().map_err(text)?;
+    Ok(rows(&projects))
+}
+
+#[tauri::command]
+async fn browse_projects(app: AppHandle) -> Answer<Vec<String>> {
+    blocking(move || {
+        let files = app.dialog().file().add_filter("Unreal project", &["uproject"]).blocking_pick_files();
+        Ok(files.unwrap_or_default().iter().map(|f| f.to_string()).collect())
+    })
+    .await
+}
+
+/// Projects on this computer that are not on the list yet: the ones Unreal Editor remembers,
+/// and with `folders` also the ones a walk through the user's folders finds.
+#[tauri::command]
+async fn find_projects(folders: bool) -> Answer<Vec<Value>> {
+    blocking(move || {
+        let home = platform::home_dir().map_err(text)?;
+        let listed = known().known;
+        let recent = discover::recent_in_unreal(&home);
+        let walked = if folders { discover::scan(&discover::folders(&home), Duration::from_secs(8)) } else { Vec::new() };
+        let mut found: Vec<Value> = Vec::new();
+        let recent = recent.iter().map(|r| (&r.path, "Opened in Unreal Editor", r.engine.as_str(), r.opened.as_str()));
+        for (path, source, engine, opened) in recent.chain(walked.iter().map(|p| (p, "Found in your folders", "", ""))) {
+            if listed.contains(path) || found.iter().any(|f| f["path"] == path.display().to_string().as_str()) {
+                continue;
+            }
+            let mut entry = row(path, None, engine);
+            entry["source"] = json!(source);
+            entry["opened_utc"] = json!(opened);
+            found.push(entry);
+        }
+        Ok(found)
     })
     .await
 }
@@ -99,6 +223,13 @@ async fn attach(app: AppHandle, state: State<'_, App>, path: String) -> Answer<(
 #[tauri::command]
 fn attached_project() -> Option<String> {
     Attachment::load().map(|a| a.project.display().to_string())
+}
+
+/// The engine version the attached project names, such as "5.8". Nothing for a source build, which has an id there.
+#[tauri::command]
+fn attached_engine() -> Option<String> {
+    let project = Project::open(&Attachment::load()?.project).ok()?;
+    Some(project.engine_association).filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 /// launch, quit or restart. `unsaved` is refuse, save or discard.
@@ -138,8 +269,10 @@ async fn editor(app: AppHandle, state: State<'_, App>, action: String, unsaved: 
 }
 
 #[tauri::command]
-fn start_run(app: AppHandle, state: State<App>, prompt: String, session: Option<String>) -> Answer<()> {
+fn start_run(app: AppHandle, state: State<App>, prompt: String, session: Option<String>, allow_restart: bool) -> Answer<()> {
     let project = attached()?;
+    let settings = Settings::load();
+    let key_env = provider(&settings.provider).and_then(|p| p["key_env"].as_str().map(String::from));
     let cancel = Cancel::default();
     {
         let mut active = state.run.lock().unwrap();
@@ -149,9 +282,12 @@ fn start_run(app: AppHandle, state: State<App>, prompt: String, session: Option<
         *active = Some(cancel.clone());
     }
     std::thread::spawn(move || {
-        let request = Request { prompt, session, read_only: false, settings: Settings::load() };
+        let request = Request { prompt, session, read_only: false, approve: Some(ask_user(&app, &project, allow_restart)), key_env, settings };
         let observer = app.clone();
         let result = run::run(&project, &request, &cancel, Arc::new(move |event| emit(&observer, event)));
+        if let Ok(end) = &result {
+            let _ = sessions::note_unsaved(&project, &end.session, end.unsaved.clone());
+        }
         app.state::<App>().run.lock().unwrap().take();
         emit(&app, match result {
             Ok(end) => json!({ "event": "run_end", "session": end.session, "outcome": end.outcome, "error": end.error, "unsaved": end.unsaved }),
@@ -159,6 +295,146 @@ fn start_run(app: AppHandle, state: State<App>, prompt: String, session: Option<
         });
     });
     Ok(())
+}
+
+/// Asks in the window before a rebuild, once per run, unless the project is allowed for good.
+/// `allowed`: the user has said yes already, by resuming after a no.
+fn ask_user(app: &AppHandle, project: &Project, allowed: bool) -> Approve {
+    let (app, path, allowed) = (app.clone(), project.uproject.clone(), AtomicBool::new(allowed));
+    Arc::new(move |tool, cancel| {
+        if allowed.load(Ordering::Relaxed) || Approvals::load().restart.contains(&path) {
+            return true;
+        }
+        let (sender, answers) = channel();
+        *app.state::<App>().approval.lock().unwrap() = Some(sender);
+        emit(&app, json!({ "event": "approval", "tool": tool }));
+        let answer = loop {
+            match answers.recv_timeout(Duration::from_millis(50)) {
+                Ok(answer) => break answer,
+                Err(RecvTimeoutError::Timeout) if !cancel.is_set() => {}
+                Err(_) => break false,
+            }
+        };
+        app.state::<App>().approval.lock().unwrap().take();
+        allowed.store(answer, Ordering::Relaxed);
+        answer
+    })
+}
+
+/// allow (this run), always (this project from now on) or deny.
+#[tauri::command]
+fn answer_approval(state: State<App>, answer: String) -> Answer<()> {
+    let waiting = state.approval.lock().unwrap().take().ok_or("nothing waits for an answer")?;
+    if answer == "always" {
+        let mut approvals = Approvals::load();
+        approvals.restart.push(attached()?.uproject);
+        approvals.save().map_err(text)?;
+    }
+    waiting.send(answer != "deny").map_err(|_| "the run has ended".to_string())
+}
+
+#[tauri::command]
+fn restart_allowed() -> bool {
+    attached().is_ok_and(|p| Approvals::load().restart.contains(&p.uproject))
+}
+
+/// Takes "always allow" back for the attached project.
+#[tauri::command]
+fn ask_again() -> Answer<()> {
+    let project = attached()?.uproject;
+    let mut approvals = Approvals::load();
+    approvals.restart.retain(|p| *p != project);
+    approvals.save().map_err(text)
+}
+
+fn ready_editor(project: &Project) -> Answer<unreal::Lock> {
+    let record = Store::new(project).and_then(|s| s.read()).map_err(text)?;
+    let id = record.editor.ok_or("the editor is not running")?;
+    unreal::require_lock(project, id.pid).map_err(text)
+}
+
+/// What is changed in the editor and not saved.
+#[tauri::command]
+async fn unsaved_assets() -> Answer<Vec<String>> {
+    blocking(|| {
+        let reply = ready_editor(&attached()?)?.health(Duration::from_secs(5)).map_err(text)?;
+        Ok(reply.strings("dirty_packages"))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_asset(asset: String) -> Answer<()> {
+    blocking(move || ready_editor(&attached()?)?.save_asset(&asset).map_err(text)).await
+}
+
+/// Why the editor crashed, from its log.
+#[tauri::command]
+async fn crash_text() -> Answer<String> {
+    blocking(|| {
+        let record = Store::new(&attached()?).and_then(|s| s.read()).map_err(text)?;
+        let log = record.crash_log.ok_or("the editor left no crash log")?;
+        let path = PathBuf::from(&log);
+        Ok(format!("{}\n{}", unreal::log_end(&path).map_err(text)?, path.display()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn rename_session(id: String, title: String) -> Answer<()> {
+    blocking(move || sessions::rename(&attached()?, &id, &title).map_err(text)).await
+}
+
+#[tauri::command]
+async fn delete_session(state: State<'_, App>, id: String) -> Answer<()> {
+    state.no_run()?;
+    blocking(move || sessions::delete(&attached()?, &id).map_err(text)).await
+}
+
+/// The text files that each run of a session changed, and whether they can go back.
+#[tauri::command]
+async fn undo_list(session: String) -> Answer<Vec<Value>> {
+    blocking(move || undo::list(&attached()?, &session).map_err(text)).await
+}
+
+#[tauri::command]
+async fn undo_set(state: State<'_, App>, session: String, turn: usize, paths: Vec<String>, revert: bool) -> Answer<()> {
+    state.no_run()?;
+    blocking(move || undo::set(&attached()?, &session, turn, &paths, revert).map_err(text)).await
+}
+
+/// How the agent names these files. Only files of the attached project: the agent can read nothing else.
+#[tauri::command]
+fn project_paths(paths: Vec<String>) -> Answer<Value> {
+    let project = attached()?;
+    let files = Files::new(project.dir()).map_err(text)?;
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    for path in &paths {
+        let name = files.name(path);
+        if Path::new(&name).is_absolute() || !project.dir().join(&name).is_file() {
+            outside.push(Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned());
+            continue;
+        }
+        let asset = name.strip_prefix("Content/").and_then(|n| n.strip_suffix(".uasset").or(n.strip_suffix(".umap")));
+        inside.push(asset.map(|a| format!("/Game/{a}")).unwrap_or(name));
+    }
+    Ok(json!({ "inside": inside, "outside": outside }))
+}
+
+#[tauri::command]
+async fn browse_files(app: AppHandle) -> Answer<Vec<String>> {
+    let project = attached()?;
+    blocking(move || {
+        let files = app.dialog().file().set_directory(project.dir()).blocking_pick_files();
+        Ok(files.unwrap_or_default().iter().map(|f| f.to_string()).collect())
+    })
+    .await
+}
+
+/// The models of the servers on this computer. Null: the server is not running.
+#[tauri::command]
+async fn local_models() -> Answer<Value> {
+    blocking(|| Ok(json!({ "ollama": local::models("ollama"), "lmstudio": local::models("lmstudio") }))).await
 }
 
 #[tauri::command]
@@ -182,13 +458,14 @@ async fn read_session(id: String) -> Answer<Vec<Value>> {
 /// The key itself never goes to the window.
 #[tauri::command]
 fn get_settings() -> Answer<Value> {
-    let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|e| e.to_string());
     let (providers, models) = (parse(PROVIDERS)?, parse(MODELS)?);
     let providers: Vec<Value> = list(&providers["providers"])
-        .filter(|p| p["sign_in"].is_null())
         .map(|p| {
             let id = p["id"].as_str().unwrap_or_default();
+            let from_env = p["key_env"].as_str().is_some_and(|name| std::env::var(name).is_ok_and(|key| !key.is_empty()));
             json!({
+                "vendor": p["vendor"], "plan": p["plan"] == true, "notice": p["plan_notice"], "sign_in": !p["sign_in"].is_null(),
+                "key_env": p["key_env"], "from_env": from_env, "key_page": p["key_url"].is_string(), "custom": id.starts_with("custom-"),
                 "id": id, "name": p["display_name"], "option": p["option"], "base_url": p["base_url"],
                 "local": p["local"] == true, "has_key": secrets::stored(id),
             })
@@ -196,9 +473,40 @@ fn get_settings() -> Answer<Value> {
         .collect();
     let models: Vec<Value> = list(&models["models"])
         .filter(|m| m["picker"] == true)
-        .map(|m| json!({ "id": m["id"], "name": m["display_name"], "provider": m["provider"] }))
+        .map(|m| {
+            let can = &m["capabilities"];
+            // "Claude Opus 5.5", where the plugin's own list says "Opus 5.5".
+            let name = if m["provider"] == "anthropic" && m["openrouter_name"].is_string() { &m["openrouter_name"] } else { &m["display_name"] };
+            json!({
+                "id": m["id"], "name": name, "provider": m["provider"], "context": m["context_window"],
+                "efforts": can["effort"], "effort": m["recommended_effort"], "fast": can["fast_mode"].is_string(),
+            })
+        })
         .collect();
     Ok(json!({ "settings": Settings::load(), "providers": providers, "models": models, "key_store": secrets::STORE }))
+}
+
+fn parse(text: &str) -> Answer<Value> {
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+
+fn provider(id: &str) -> Option<Value> {
+    let all = parse(PROVIDERS).ok()?;
+    let found = list(&all["providers"]).find(|p| p["id"] == id).cloned();
+    found
+}
+
+/// Stores a provider's key, or deletes it when it is empty. Changes nothing else.
+#[tauri::command]
+fn save_key(provider: String, key: String) -> Answer<()> {
+    if self::provider(&provider).is_none() {
+        return Err(format!("unknown provider {provider}"));
+    }
+    match key.trim() {
+        "" => secrets::delete(&provider),
+        key => secrets::save(&provider, key),
+    }
+    .map_err(text)
 }
 
 fn list(value: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
@@ -209,16 +517,46 @@ fn list(value: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
     }
 }
 
-/// `key`: none keeps the stored one, an empty one deletes it.
 #[tauri::command]
-fn save_settings(settings: Value, key: Option<String>) -> Answer<()> {
+fn save_settings(settings: Value) -> Answer<()> {
     let settings: Settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
-    settings.save().map_err(text)?;
-    match key.as_deref().map(str::trim) {
-        None => Ok(()),
-        Some("") => secrets::delete(&settings.provider).map_err(text),
-        Some(key) => secrets::save(&settings.provider, key).map_err(text),
-    }
+    settings.save().map_err(text)
+}
+
+/// What the About page and a copied status say about this app.
+#[tauri::command]
+fn about() -> Value {
+    let plugin = attached().ok().and_then(|project| {
+        let engine = project.engine_dir().ok()?;
+        project.plugin(&engine)
+    });
+    let system = if cfg!(target_os = "macos") {
+        let asked = std::process::Command::new("/usr/bin/sw_vers").arg("-productVersion").output();
+        asked.ok().and_then(|out| String::from_utf8(out.stdout).ok()).map(|v| v.trim().to_string())
+    } else {
+        None
+    };
+    json!({
+        "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "os_version": system, "arch": std::env::consts::ARCH,
+        "key_store": secrets::STORE, "plugin": plugin.map(|p| p.version),
+    })
+}
+
+/// Opens one of a fixed set of places in the system's own program. The window names the place, never an address.
+#[tauri::command]
+fn open_place(place: String) -> Answer<()> {
+    let target = match place.as_str() {
+        "docs" => REPOSITORY.to_string(),
+        "issue" => format!("{REPOSITORY}/issues/new"),
+        "news" => format!("{REPOSITORY}/releases"),
+        // The provider's own page for keys, from the plugin's list.
+        _ if place.starts_with("key:") => provider(&place[4..]).and_then(|p| p["key_url"].as_str().map(String::from)).ok_or("there is no page for keys")?,
+        "logs" => Store::new(&attached()?).map_err(text)?.dir.display().to_string(),
+        _ => return Err(format!("unknown place {place}")),
+    };
+    let program = if cfg!(windows) { "explorer" } else { "open" };
+    let mut command = std::process::Command::new(program);
+    platform::no_console(command.arg(target)).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Tells the window when the editor's state changes, whoever changed it.
@@ -243,7 +581,7 @@ fn editor_state(project: &Project) -> anyhow::Result<Value> {
     // Moves Launching to Ready when the editor answers.
     Session::open(project, Sink::Events(Box::new(|_| ())), Cancel::default())?.try_ready()?;
     let record = store.read()?;
-    Ok(json!({ "event": "editor", "state": record.state, "pid": record.editor.map(|e| e.pid), "crash_log": record.crash_log }))
+    Ok(json!({ "event": "editor", "state": record.state, "pid": record.editor.map(|e| e.pid), "port": unreal::read_lock(project).filter(|l| record.editor.is_some_and(|e| e.pid == l.pid)).map(|l| l.port), "crash_log": record.crash_log }))
 }
 
 /// The window missed what was sent before it listened.
@@ -286,8 +624,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            browse, attach, attached_project, editor, editor_now, start_run, stop_run, list_sessions, read_session, get_settings,
-            save_settings
+            browse, attach, attached_project, attached_engine, projects, add_projects, remove_project, browse_projects, find_projects, editor, editor_now, start_run, stop_run, list_sessions, read_session, get_settings,
+            save_settings, save_key, about, open_place, answer_approval, restart_allowed, ask_again, unsaved_assets, save_asset, crash_text, rename_session,
+            delete_session, undo_list, undo_set, project_paths, browse_files, local_models
         ])
         .run(tauri::generate_context!())
         .expect("the window could not open");

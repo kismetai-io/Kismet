@@ -2,61 +2,154 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kismet</title>
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<header>
-  <div id="project"><span id="project-name">No project</span><button id="change-project" class="link">Attach…</button></div>
-  <div id="editor">
-    <span id="editor-state" data-state="none" role="status">No project</span>
-    <button data-editor="launch">Launch</button>
-    <button data-editor="restart">Restart</button>
-    <button data-editor="quit">Quit</button>
-  </div>
-  <button id="open-settings">Settings</button>
-</header>
-<div id="notice" role="alert" hidden><span></span>
-  <button id="notice-save" hidden>Save and go on</button>
-  <button id="notice-discard" hidden>Discard changes</button>
-  <button id="notice-close" aria-label="Close">×</button></div>
-<main>
-  <nav aria-label="Sessions">
-    <button id="new-session">New session</button>
-    <ul id="sessions"></ul>
+<div class="app" id="app">
+  <nav class="side" id="side" aria-label="Sessions">
+    <div class="grip" id="grip" aria-hidden="true"></div>
+    <div class="brand">
+      <svg class="i-lilac" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/></svg>KISMET
+    </div>
+    <button class="row strong" id="new-session">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New session</button>
+    <label class="sr" for="search">Search sessions</label>
+    <input class="search" id="search" type="search" placeholder="Search sessions" autocomplete="off" spellcheck="false">
+    <div class="sessions" id="sessions"></div>
+    <button class="row project" id="open-project">
+      <svg class="i-dim" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      <span><span id="project-name" class="strong">No project</span><small id="project-sub">Choose a project</small></span></button>
+    <button class="row quiet" id="open-settings">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>Settings</button>
+    <button class="row quiet" id="open-help" aria-haspopup="true">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17v.2"/></svg>Help and feedback</button>
+    <button class="row" id="account"><span class="avatar">?</span><span>Sign in to Kismet</span></button>
   </nav>
-  <section id="chat">
-    <div id="transcript" aria-live="polite"></div>
-    <form id="composer">
-      <textarea id="prompt" rows="3" autocorrect="off" autocapitalize="off" placeholder="What should change in this project?"></textarea>
-      <button id="send" type="submit">Send</button>
-      <button id="stop" type="button" hidden>Stop</button>
-    </form>
-  </section>
-</main>
-<dialog id="attach-dialog">
-  <form method="dialog">
-    <h2>Attach a project</h2>
-    <label>Project file (.uproject)
-      <span class="row"><input id="attach-path" spellcheck="false" autocorrect="off" autocapitalize="off"><button id="attach-browse" type="button">Browse…</button></span></label>
-    <ul id="checks"></ul>
-    <p id="attach-error" class="error" hidden></p>
-    <div class="actions"><button id="attach-cancel" value="cancel">Close</button><button id="attach-go" type="button" class="main">Check and attach</button></div>
+
+  <main class="main">
+    <header class="top">
+      <button class="icon" id="toggle-side" aria-label="Show or hide the session list">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+      <h1 id="title">New session</h1>
+      <button class="chip" id="editor-chip" aria-haspopup="true" aria-expanded="false">
+        <span id="chip-state" class="Stopped"><span class="dot"></span><span class="name">Unreal Editor</span><b id="editor-state" role="status">Stopped</b></span>
+        <svg class="i-dim" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+    </header>
+
+    <div class="menu" id="editor-menu" hidden>
+      <div class="head" id="menu-head"></div>
+      <button class="row" data-editor="restart">
+        <svg class="i-lilac" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+        <span><b>Rebuild and restart</b><small>Quits the editor, compiles your C++, opens it again. About 30 s.</small></span></button>
+      <button class="row" data-editor="quit">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>
+        <span><b>Quit editor</b><small>Closes Unreal. Asks first if anything is unsaved.</small></span></button>
+      <button class="row" data-editor="open">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 4l12 8-12 8z"/></svg>
+        <span><b>Open editor</b><small id="open-note">Starts Unreal with this project.</small></span></button>
+    </div>
+
+    <div class="scroll" id="scroll">
+      <div class="banner" id="banner" role="alert" hidden></div>
+      <div id="thread" aria-live="polite"></div>
+    </div>
+
+    <div class="dock">
+      <div class="runbar" id="runbar" role="status" hidden></div>
+      <div class="over" id="over" role="alert" hidden></div>
+      <div class="composer" id="composer">
+        <div id="queue"></div>
+        <button class="uchip" id="uctx" aria-haspopup="true"></button>
+        <div class="chips" id="chips"></div>
+        <label class="sr" for="prompt">Prompt</label>
+        <textarea id="prompt" rows="2" autocorrect="off" autocapitalize="off" placeholder="Describe a C++ or Blueprint task or ask a question, / for commands"></textarea>
+        <div class="tools">
+          <button class="icon" id="add" aria-label="Attach a file or asset" aria-haspopup="true">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button class="pick" id="model" aria-haspopup="true"><span id="model-name"></span>
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          <span class="grow"></span>
+          <button class="pick" id="ctx" aria-haspopup="true"></button>
+          <button class="send" id="send" aria-label="Send" disabled></button>
+        </div>
+        <div class="menu" id="model-menu" hidden></div>
+        <div class="menu" id="add-menu" hidden></div>
+        <div class="menu" id="ctx-menu" hidden></div>
+        <div class="menu" id="slash-menu" hidden></div>
+        <div class="menu" id="uctx-menu" hidden></div>
+      </div>
+      <div class="note">Kismet can make mistakes. Check the results.</div>
+    </div>
+  </main>
+</div>
+
+<div class="menu" id="session-menu" hidden></div>
+<div class="menu" id="result-menu" hidden></div>
+<div class="menu" id="help-menu" hidden></div>
+
+<div class="scrim" id="bug" hidden>
+  <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="bug-h" id="bug-form"></form>
+</div>
+
+<div class="scrim" id="settings" hidden>
+  <div class="dialog settings" role="dialog" aria-modal="true" aria-labelledby="settings-h">
+    <nav class="set-nav" aria-label="Settings sections"><h2 id="settings-h">Settings</h2><div id="set-tabs"></div></nav>
+    <div class="set-page" id="set-page"></div>
+    <button class="icon set-x" data-close aria-label="Close settings">✕</button>
+  </div>
+</div>
+
+<div class="scrim" id="signin" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="signin-h">
+    <h2 id="signin-h">Sign in to Kismet</h2>
+    <p>Models run on your own provider either way. Nothing here is required.</p>
+    <p class="soon">Signing in from this app is not available yet.</p>
+    <div class="btns"><button class="btn" data-close>Continue without an account</button><button class="btn go" disabled title="Not available yet">Sign in or create account</button></div>
+  </div>
+</div>
+
+<div class="scrim" id="project" hidden>
+  <form class="dialog projects" role="dialog" aria-modal="true" aria-labelledby="project-h">
+    <div id="p-head"></div>
+    <label class="sr" for="p-filter">Filter projects</label>
+    <input class="search" id="p-filter" type="search" placeholder="Filter projects" autocomplete="off" spellcheck="false">
+    <section id="p-known-box"><h3>Your projects</h3><div class="plist" id="p-known"></div></section>
+    <section id="p-found-box"><h3>Found on this computer</h3><div class="plist" id="p-found"></div>
+      <div class="pbar"><button type="button" class="btn sm go" id="p-add" disabled>Add selected</button><small id="p-hint">Click a project to open it, or tick several to add them to your list.</small></div></section>
+    <p id="p-none" hidden></p>
+    <dl class="checklist" id="checks"></dl>
+    <div class="pbar"><button type="button" class="btn sm" id="p-browse">Add projects…</button><button type="button" class="btn sm" id="p-scan">Scan my folders</button><small id="p-scan-note" role="status"></small></div>
+    <details id="p-path"><summary>Enter a path instead</summary>
+      <div class="field"><label for="proj-path">Project file (.uproject)</label>
+        <div class="inline"><input id="proj-path" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"><button type="submit" class="btn" id="proj-go">Check and open</button></div></div></details>
+    <div class="btns" id="p-btns"><button type="button" class="btn" data-close>Close</button></div>
   </form>
-</dialog>
-<dialog id="settings-dialog">
-  <form method="dialog">
-    <h2>Settings</h2>
-    <label>Provider <select id="set-provider"></select></label>
-    <label>Model <input id="set-model" list="models" spellcheck="false" autocorrect="off" autocapitalize="off"><datalist id="models"></datalist></label>
-    <label>API key <input id="set-key" type="password" autocomplete="off"><small id="key-state"></small></label>
-    <button id="delete-key" type="button" class="link" hidden>Delete the stored key</button>
-    <label>Server address <input id="set-base" spellcheck="false" autocorrect="off" autocapitalize="off"><small>Empty: the provider's own address</small></label>
-    <label>Editor arguments <input id="set-args" spellcheck="false" autocorrect="off" autocapitalize="off"><small>For editors started from here, such as -warp on a Windows PC without a GPU</small></label>
-    <p id="settings-error" class="error" hidden></p>
-    <div class="actions"><button value="cancel">Cancel</button><button id="settings-save" type="button" class="main">Save</button></div>
-  </form>
-</dialog>
+</div>
+
+<div class="scrim" id="review" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="review-h">
+    <h2 id="review-h">Review changes</h2>
+    <button class="icon set-x" id="rev-max" aria-label="Maximize the review window" title="Maximize"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button>
+    <div id="review-body"></div>
+    <div class="btns"><button class="btn go" data-close>Done</button></div>
+  </div>
+</div>
+
+<div class="scrim" id="confirm" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-h">
+    <h2 id="confirm-h"></h2><p id="confirm-p"></p><div class="btns" id="confirm-b"></div>
+  </div>
+</div>
+
+<template id="hero">
+  <svg class="hero" aria-hidden="true" width="220" height="72" viewBox="0 0 220 72" fill="none" stroke-width="1.5">
+    <rect class="n" x="1" y="14" width="64" height="44" rx="8"/><path class="n" d="M1 28h64"/><circle class="p" cx="55" cy="43" r="3.5"/>
+    <rect class="n" x="155" y="14" width="64" height="44" rx="8"/><path class="n" d="M155 28h64"/><circle class="q" cx="165" cy="43" r="3.5"/>
+    <path class="w" stroke-dasharray="3 4" d="M59 43C82 43 80 36 96 36M124 36C140 36 138 43 161 43"/>
+    <g class="w" stroke-width="2.6" stroke-linecap="round" transform="translate(98 24)"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/></g></svg>
+</template>
 </body>
 </html>

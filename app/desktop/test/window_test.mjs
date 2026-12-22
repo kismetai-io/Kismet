@@ -10,7 +10,8 @@
 //
 // Needs Python, and a C++ project with the KismetAI plugin and no editor running. Adds KismetWindowProbe.h and
 // .cpp and assets below /Game/KismetWindowTest, and removes both at the end. Refuses to start when a key for
-// the provider "anthropic" is stored already, because it stores and deletes a fake one.
+// the provider "anthropic" is stored already, because it stores and deletes a fake one. ANTHROPIC_API_KEY
+// is not passed on to the app, so the only key there is the fake one.
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -36,6 +37,9 @@ const EDITOR_ARG = WINDOWS ? "-warp" : "-nosound";
 // What the compiler says about an undeclared name: MSVC has a code for it, clang has not.
 const UNDECLARED = WINDOWS ? "C2065" : "undeclared identifier 'Undeclared42'";
 
+const ENV = { ...process.env };
+delete ENV.ANTHROPIC_API_KEY;
+
 const freePort = () => new Promise(done => {
   const server = net.createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)); });
 });
@@ -50,7 +54,7 @@ async function open() {
   app = spawn(exe, [], {
     stdio: "ignore",
     env: {
-      ...process.env, KISMET_APP_HOME: path.join(work, "home"), KISMET_CONFIG_DIR: path.join(work, "config"), KISMET_TELEMETRY_DISABLE: "1",
+      ...ENV, KISMET_APP_HOME: path.join(work, "home"), KISMET_CONFIG_DIR: path.join(work, "config"), KISMET_TELEMETRY_DISABLE: "1",
       KISMETAI_TRANSPORT_SCRATCH_ROOT: path.join(work, "scratch"), WEBVIEW2_USER_DATA_FOLDER: path.join(work, "webview"),
       KISMET_DESKTOP_DEBUG_PORT: String(port),
     },
@@ -76,7 +80,7 @@ async function openMac(port) {
   app = spawn(exe, [], {
     stdio: "ignore",
     env: {
-      ...process.env, KISMET_APP_HOME: path.join(work, "home"), KISMET_CONFIG_DIR: path.join(work, "config"), KISMET_TELEMETRY_DISABLE: "1",
+      ...ENV, KISMET_APP_HOME: path.join(work, "home"), KISMET_CONFIG_DIR: path.join(work, "config"), KISMET_TELEMETRY_DISABLE: "1",
       KISMETAI_TRANSPORT_SCRATCH_ROOT: path.join(work, "scratch"), KISMET_DESKTOP_DEBUG_PORT: String(port),
     },
   });
@@ -145,7 +149,23 @@ async function type(selector, text) {
 
 const text = selector => js(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ""`);
 const visible = selector => js(`Boolean(document.querySelector(${JSON.stringify(selector)})?.getClientRects().length)`);
-const state = wanted => until(`editor state ${wanted}`, async () => (await text("#editor-state")) === `Editor: ${wanted}`, 900);
+const state = wanted => until(`editor state ${wanted}`, async () => (await text("#editor-state")) === wanted, 900);
+/** A click on the button that shows exactly this text. */
+async function press(scope, label) {
+  await until(`"${label}" in ${scope}`, () => js(`(() => {
+    document.querySelectorAll("[data-pressed]").forEach(e => e.removeAttribute("data-pressed"));
+    const e = [...document.querySelectorAll(${JSON.stringify(`${scope} button`)})].find(b => b.textContent.trim() === ${JSON.stringify(label)} && b.getClientRects().length);
+    e?.setAttribute("data-pressed", "");
+    return Boolean(e);
+  })()`), 10);
+  await click("[data-pressed]");
+}
+async function enter(selector) {
+  if (!WINDOWS) return js(`(() => { document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); return 0; })()`);
+  for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined });
+}
+/** The editor's commands are in the menu under its state. */
+const editorMenu = async action => { await click("#editor-chip"); await click(`[data-editor=${action}]`); };
 
 async function shot(name) {
   if (!WINDOWS) {
@@ -157,25 +177,38 @@ async function shot(name) {
   fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from(data, "base64"));
 }
 
+const script = (words, steps) => `${words}\n\nSCRIPT: ${JSON.stringify(steps)}`;
+const running = () => visible("#runbar");
+
 async function send(words, steps) {
-  await type("#prompt", `${words}\n\nSCRIPT: ${JSON.stringify(steps)}`);
+  await type("#prompt", script(words, steps));
   await click("#send");
-  await until("a running conversation", () => visible("#stop"), 10);
+  await until("a running conversation", running, 10);
 }
 
-const runEnds = (seconds = 900) => until("end of the run", async () => !await visible("#stop"), seconds);
+const runEnds = (seconds = 900) => until("end of the run", async () => !await running(), seconds);
+const steps = () => js("[...document.querySelectorAll('#thread .step')].map(r => r.innerText.replace(/\\s+/g, ' ').trim())");
+const lastSay = async () => (await js("[...document.querySelectorAll('#thread .say')].at(-1)?.innerText ?? ''")).trim();
+/** The last result card says all of this. What the editor holds unsaved is asked after the run, so it comes a moment later. */
+async function card(...parts) {
+  let words = "";
+  await until(`result card with ${parts.join(", ")}`, async () => {
+    words = await js("[...document.querySelectorAll('#thread .result')].at(-1)?.innerText ?? ''");
+    return parts.every(part => words.includes(part));
+  }, 10).catch(error => { throw new Error(`${error.message}, it says: ${words}`); });
+}
 
-async function configure({ base, key, args }) {
+async function openSettings(tab) {
   await click("#open-settings");
-  await until("the settings", () => visible("#settings-dialog"), 10);
-  if (base !== undefined) await type("#set-base", base);
-  if (args !== undefined) await type("#set-args", args);
-  if (key !== undefined) await type("#set-key", key);
+  await click(`[data-tab=${tab}]`);
 }
+const closeSettings = async () => { await click("#settings [data-close]"); await until("closed settings", async () => !await visible("#settings"), 10); };
 
-async function saveSettings() {
-  await click("#settings-save");
-  await until("closed settings", async () => !await visible("#settings-dialog"), 10);
+/** The model server's address, by the command that names one. */
+async function useServer(mode) {
+  await type("#prompt", `/provider anthropic claude-opus-5-5 ${base}/${mode}`);
+  await click("#send");
+  await until("the saved address", () => js(`window.__TAURI__.core.invoke("get_settings").then(s => s.settings.base_url === ${JSON.stringify(`${base}/${mode}`)})`), 10);
 }
 
 function expect(condition, what) {
@@ -222,6 +255,11 @@ int32 AKismetWindowProbe::Answer() const
 	return Undeclared42;
 }
 `;
+/** The answer to the question. It is not in the stored session, so a reopened one does not show it. */
+const ALLOWED = /^Allowed for this task: rebuild and restart Unreal Editor$/;
+/** The rows of that run: the failed rebuild and its fix are one row. */
+const MADE = [/^Wrote C\+\+\s?KismetWindowProbe\.h \+\d+$/, /^Wrote C\+\+\s?KismetWindowProbe\.cpp \+\d+$/, ALLOWED, /^Resolved 1 compile error$/,
+  /^Rebuilt and restarted Unreal Editor · \d+ s$/, /^Created Blueprint BP\s?BP_Probe$/];
 const OK = String.raw`"success":\s*true`;
 
 let keyStored = false;
@@ -232,57 +270,65 @@ try {
   await open();
 
   await step("a first start asks for a project, and a wrong path is refused", async () => {
-    expect(await visible("#attach-dialog"), "no attach dialog");
-    await type("#attach-path", path.join(work, "None.uproject"));
-    await click("#attach-go");
-    await until("an error", () => visible("#attach-error"), 20);
+    await until("the welcome", async () => (await text("#project-h")) === "Welcome to Kismet", 10);
+    await click("#p-path summary");
+    await type("#proj-path", path.join(work, "None.uproject"));
+    await click("#proj-go");
+    await until("an error", () => visible("#checks dt.missing"), 20);
+    expect(await visible("#project"), "the window closed after an error");
   });
 
   if (!WINDOWS) {
-    console.log("SKIP Browse takes a file from the system's dialog: not driven on macOS");
-    await type("#attach-path", uproject);
-  } else await step("Browse takes a file from the Windows dialog", async () => {
-    await click("#attach-browse");
-    const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "pick_file.ps1");
-    execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, String(app.pid), uproject], { stdio: ["ignore", "ignore", "pipe"] });
-    await until("the chosen path", async () => (await js("document.querySelector('#attach-path').value")) === uproject, 10);
+    console.log("SKIP Add projects takes a file from the system's dialog: not driven on macOS");
+    await type("#proj-path", uproject);
+  } else await step("Add projects takes a file from the Windows dialog", async () => {
+    await click("#p-browse");
+    const picker = path.join(path.dirname(fileURLToPath(import.meta.url)), "pick_file.ps1");
+    execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", picker, String(app.pid), uproject], { stdio: ["ignore", "ignore", "pipe"] });
+    await until("the chosen project", async () => (await js("document.querySelector('#p-known [data-path]')?.dataset.path")) === uproject, 10);
   });
 
-  await step("attach lists every check", async () => {
-    await click("#attach-go");
-    await until("the project name", async () => (await text("#project-name")) === projectName, 60);
-    const checks = await js("[...document.querySelectorAll('#checks li')].map(li => [li.className, li.querySelector('b').textContent])");
-    expect(checks.length === 6 && checks.every(([c]) => c === "ok"), JSON.stringify(checks));
+  await step("attach lists every check, and the window closes", async () => {
+    await click(WINDOWS ? "#p-known .pmain" : "#proj-go");
+    await until("the project name", async () => (await js("document.querySelector('#project-name').textContent")) === projectName, 60);
     await shot("1-attach");
-    await click("#attach-cancel");
+    const checks = await js("[...document.querySelectorAll('#checks dt.name')].map(d => [d.previousElementSibling.className, d.textContent])");
+    expect(checks.length === 6 && checks.every(([c]) => c === "ok"), JSON.stringify(checks));
+    await until("the closed window", async () => !await visible("#project"), 5);
     return checks.map(([, name]) => name).join(", ");
   });
 
   await step("settings store the key outside the app's files", async () => {
-    await click("#open-settings");
-    await until("the settings", () => visible("#settings-dialog"), 10);
-    expect(!await visible("#delete-key"), "a key is stored already, so this test will not run");
+    await openSettings("models");
+    expect(!await visible("[data-provider=anthropic]"), "a key is stored already, so this test will not run");
     keyStored = true;
-    await js("document.querySelector('#settings-dialog button[value=cancel]').click()");
-    await configure({ base: `${base}/ok`, key: KEY, args: EDITOR_ARG });
+    await press('[data-vendor="Anthropic"]', "Connect");
+    await type("#pkey", KEY);
+    await press('[data-vendor="Anthropic"]', "Save");
+    await until("the stored key", () => visible("[data-provider=anthropic]"), 10);
+    expect(!await js(`document.documentElement.outerHTML.includes(${JSON.stringify(KEY)}) || [...document.querySelectorAll("input")].some(i => i.value.includes(${JSON.stringify(KEY)}))`), "the window kept the key");
+    expect(!await js(`window.__TAURI__.core.invoke("get_settings").then(s => JSON.stringify(s).includes(${JSON.stringify(KEY)}))`), "the window got the key back");
+    await click("[data-tab=unreal]");
+    await type("#set-args", EDITOR_ARG);
+    await js("document.activeElement.blur()");
     await shot("2-settings");
-    await saveSettings();
-    await click("#open-settings");
-    await until("the stored key", () => visible("#delete-key"), 10);
-    expect(await js("document.querySelector('#set-key').value") === "", "the window got the key back");
+    await closeSettings();
+    await openSettings("unreal");
     expect(await js("document.querySelector('#set-args').value") === EDITOR_ARG, "the editor arguments are gone");
-    await saveSettings();
+    await closeSettings();
+    await useServer("ok");
   });
 
-  await step("the Launch button starts the editor", async () => {
-    await state("Down");
-    await click("[data-editor=launch]");
-    await state("Launching");
+  await step("Open Unreal Editor in the editor menu starts the editor", async () => {
+    await state("Stopped");
+    await editorMenu("open");
+    await state("Launching…");
     expect(!await js("[...document.querySelectorAll('[data-editor]')].some(b => !b.disabled)"), "a button is enabled during the launch");
     await state("Ready");
   });
 
-  await step("one run edits C++, gets a compile error, fixes it, restarts the editor and uses the new class", async () => {
+  let made = [];
+  await step("one run asks before a rebuild, gets a compile error, fixes it, restarts the editor and uses the new class", async () => {
     await send("Add an actor class with an Answer function that returns 42, and make a Blueprint from it.", [
       { say: "I'll add the class, then restart the editor so that Blueprints can use it.", tool: "write_file", input: { path: `${source}.h`, content: HEADER } },
       { tool: "write_file", input: { path: `${source}.cpp`, content: SOURCE }, expect: "created" },
@@ -292,30 +338,36 @@ try {
       { tool: "create_asset", input: { asset_type: "Blueprint", name: "BP_Probe", path: "/Game/KismetWindowTest", parent_class: "KismetWindowProbe" }, expect: OK },
       { tool: "manage_asset", input: { action: "save", asset_path: "/Game/KismetWindowTest/BP_Probe" }, expect: OK },
       { text: "Done. The class compiles, the editor is back, and BP_Probe is a saved Blueprint of it.", expect: "Saved '" }]);
-    await until("the diagnostic", () => visible(".diagnostics .error"), 300);
-    const diagnostic = await text(".diagnostics .error");
-    expect(diagnostic.includes(`${source}.cpp(5)`) && diagnostic.includes(UNDECLARED), diagnostic);
-    await state("Building");
+    await until("the question", () => visible("[data-ask=allow]"), 60);
+    expect(await text("#runbar b") === "Waiting for your approval" && await text("#editor-state") === "Ready", "the editor did not wait for the answer");
+    await click("[data-ask=allow]");
+    await until("the diagnostic", () => visible("#thread .step.fail + .detail"), 300);
+    const diagnostic = await text("#thread .step.fail + .detail");
+    expect(diagnostic.includes("KismetWindowProbe.cpp:5") && diagnostic.includes(UNDECLARED), diagnostic);
+    await state("Building…");
+    expect(!await visible("[data-ask]"), "one task asked twice");
     await shot("3-run-building");
     await runEnds();
-    const last = await js("document.querySelector('#transcript').lastElementChild.innerText");
+    const last = await lastSay();
     expect(last.startsWith("Done."), last);
-    expect(await text("#editor-state") === "Editor: Ready", "the editor is not Ready");
-    const rows = await js("[...document.querySelectorAll('.row.tool')].map(r => r.className.split(' ').at(-1))");
-    expect(rows.join() === "done,done,failed,done,done,done,done", rows.join());
+    // Under the answer: two files and a Blueprint, and the C++ was built after its last change.
+    await card("3 changes", "Compiled", "Saved");
+    expect(await text("#editor-state") === "Ready", "the editor is not Ready");
+    made = await steps();
+    expect(!await visible("#thread .step.fail") && MADE.length === made.length && MADE.every((want, i) => want.test(made[i])), made.join(" | "));
     await shot("4-run-done");
     return diagnostic;
   });
 
   await step("the Stop button ends a streaming answer within 2 seconds", async () => {
     await send("Tell me a long story.", [{ slow: 2000 }]);
-    await until("streamed text", async () => (await js("document.querySelector('#transcript').lastElementChild.innerText")).includes("word5"), 30);
+    await until("streamed text", async () => (await lastSay()).includes("word5"), 30);
     const start = Date.now();
-    await click("#stop");
+    await click("#send[aria-label=Stop]");
     await runEnds(10);
     const took = (Date.now() - start) / 1000;
     expect(took < 2, `it took ${took} s`);
-    expect((await text("#transcript")).trimEnd().endsWith("Stopped"), "not marked as stopped");
+    expect((await text("#thread .askc")).startsWith("Stopped by you."), "not marked as stopped");
     await shot("5-stopped");
     return `${took.toFixed(2)} s`;
   });
@@ -327,59 +379,117 @@ try {
     await open();
     expect(await text("#project-name") === projectName, "the project is not attached any more");
     await state("Ready"); // The editor outlived the app.
-    await click("#sessions button");
-    await until("the stored rows", () => js("document.querySelectorAll('.row.tool').length === 7"), 10);
-    expect((await text(".diagnostics .error")).includes(UNDECLARED), "the stored diagnostic is gone");
+    await click("#sessions .srow .row");
+    await until("the stored rows", async () => { const rows = await steps(); return made.filter(row => !ALLOWED.test(row)).every((row, i) => rows[i] === row); }, 10);
+    await press("#thread", "Resolved 1 compile error");
+    expect((await text("#thread .step[aria-expanded=true] + .detail")).includes(UNDECLARED), "the stored diagnostic is gone");
     await send("Is the Blueprint still there?", [
       { tool: "search_assets", input: { query: "BP_Probe" } }, { text: "Yes, $1 is there.", expect: "(BP_Probe)" }]);
     await runEnds(60);
-    expect((await text("#transcript")).trimEnd().endsWith("Yes, BP_Probe is there."), "no answer");
-    expect(await js("document.querySelectorAll('#sessions li').length > 0 && document.querySelectorAll('#sessions .current').length === 1"), "the session is not marked");
-    const squashed = await js(`[...document.querySelectorAll("#transcript > .row")]
+    expect(await lastSay() === "Yes, BP_Probe is there.", "no answer");
+    expect(await js("document.querySelectorAll('#sessions .srow').length > 0 && document.querySelectorAll('#sessions .srow.on').length === 1"), "the session is not marked");
+    const squashed = await js(`[...document.querySelectorAll("#thread .thread > *")]
       .filter(r => r.scrollHeight > r.clientHeight + 2 && r.clientHeight < 200).map(r => r.innerText.slice(0, 40))`);
     expect(!squashed.length, `rows are cut off: ${squashed.join(" | ")}`);
     await shot("6-resumed");
   });
 
+  const cpp = path.join(project, `${source}.cpp`);
+  await step("Revert puts a file back, and Undo revert brings the change again", async () => {
+    await click("#new-session");
+    await send("Make the answer 7.", [
+      { tool: "edit_file", input: { path: `${source}.cpp`, old_text: "return 42;", new_text: "return 7;" } }, { text: "Changed.", expect: "edited" }]);
+    await runEnds(60);
+    await card("1 change", "Not compiled");
+    await press("#thread .result", "Review changes");
+    await press("#review", "Revert this file");
+    await until("the old text", () => fs.readFileSync(cpp, "utf8").includes("return 42;"), 10);
+    await press("#review", "Undo revert");
+    await until("the new text", () => fs.readFileSync(cpp, "utf8").includes("return 7;"), 10);
+    await press("#review", "Done");
+    await click("#thread .result [aria-label='More actions']");
+    await press("#result-menu", "Revert…");
+    await press("#confirm", "Revert");
+    await until("the reverted card", async () => (await text("#thread .result")).startsWith("Reverted."), 10);
+    expect(fs.readFileSync(cpp, "utf8").includes("return 42;"), "the file was not put back");
+  });
+
+  await step("a refused rebuild does not run and holds the queue, and Resume allows it", async () => {
+    await click("#new-session");
+    await send("Add a comment and rebuild.", [
+      { tool: "edit_file", input: { path: `${source}.cpp`, old_text: "return 42;", new_text: "return 42; // the answer" } },
+      { tool: "restart_editor", expect: "edited" }, { text: "I stopped before the rebuild.", expect: "DECLINED" },
+      { tool: "restart_editor" }, { text: "Rebuilt.", expect: OK }]);
+    await until("the question", () => visible("[data-ask=deny]"), 60);
+    await type("#prompt", script("And then this.", [{ text: "This was queued." }]));
+    await enter("#prompt"); // The button is Stop during a run.
+    await until("the queued message", () => visible("#queue .qrow"), 5);
+    await click("[data-ask=deny]");
+    await runEnds(60);
+    await until("the held task", async () => (await text("#thread .askc")).startsWith("Task stopped · 1 file changed · Not compiled"), 10);
+    await sleep(500);
+    expect(await visible("#queue .qrow") && !await running(), "the queued message went out while the task waits");
+    expect(await text("#editor-state") === "Ready", "the editor was closed");
+    await shot("8-declined");
+    await press("#thread .askc", "Resume");
+    await until("the queued message's answer", async () => await lastSay() === "This was queued." && !await running(), 600);
+    expect((await js("[...document.querySelectorAll('#thread .say')].map(e => e.innerText)")).includes("Rebuilt."), "the resumed task did not end");
+    expect(!await visible("#queue .qrow") && !await visible("#thread .askc"), "something still waits");
+  });
+
+  await step("a session is renamed and deleted", async () => {
+    const titles = () => js("[...document.querySelectorAll('#sessions .srow .t')].map(e => e.textContent)");
+    const before = await titles();
+    await click("#sessions .srow.on .more");
+    await press("#session-menu", "Rename");
+    await type("#rename", "Window test session");
+    await click("#prompt");
+    await until("the new name", async () => (await titles()).includes("Window test session") && await text("#title") === "Window test session", 10);
+    await click("#sessions .srow.on .more");
+    await press("#session-menu", "Delete");
+    expect((await text("#confirm-h")) === 'Delete "Window test session"?', await text("#confirm-h"));
+    await press("#confirm", "Delete");
+    await until("one session less", async () => (await titles()).length === before.length - 1, 10);
+    expect(!(await titles()).includes("Window test session") && fs.readFileSync(cpp, "utf8").includes("// the answer"), "the wrong thing was deleted");
+  });
+
   await step("the text of a dropped attempt is discarded", async () => {
-    await configure({ base: `${base}/drop-once` });
-    await saveSettings();
+    await useServer("drop-once");
     await click("#new-session");
     await send("Say something.", [{ text: "This answer arrives whole on the second attempt." }]);
     // Every text that was ever on screen.
     // One expression: the macOS side takes nothing else.
     await js(`(() => { window.seen = new Set(); window.watch = setInterval(() =>
-      document.querySelectorAll(".row.assistant").forEach(r => window.seen.add(r.innerText)), 5); return 0; })()`);
+      document.querySelectorAll("#thread .say").forEach(r => window.seen.add(r.innerText)), 5); return 0; })()`);
     await runEnds(60);
-    const rows = await js("[...document.querySelectorAll('.row.assistant')].map(r => r.innerText)");
+    const rows = await js("[...document.querySelectorAll('#thread .say')].map(r => r.innerText)");
     expect(rows.length === 1 && rows[0] === "This answer arrives whole on the second attempt.", JSON.stringify(rows));
     return `${await js("clearInterval(window.watch), window.seen.size")} states of the text were on screen`;
   });
 
   await step("Quit asks about unsaved work, and Discard quits", async () => {
-    await configure({ base: `${base}/ok` });
-    await saveSettings();
+    await useServer("ok");
     await send("Make another one.", [
       { tool: "create_asset", input: { asset_type: "Blueprint", name: "BP_Unsaved", path: "/Game/KismetWindowTest", parent_class: "Actor" } }, { text: "Made.", expect: OK }]);
     await runEnds(60);
-    const end = (await text("#transcript")).trimEnd();
-    expect(end.endsWith("Changed and not saved yet: /Game/KismetWindowTest/BP_Unsaved"), end.slice(-200));
-    await click("[data-editor=quit]");
-    await until("an answer to the quit", async () => await visible("#notice") || (await text("#editor-state")) === "Editor: Down", 200);
-    expect(await visible("#notice"), "the editor quit without a question about the unsaved asset");
-    const asked = await text("#notice span");
-    expect(asked.startsWith("Unsaved changes") && await visible("#notice-save"), asked);
-    expect(await text("#editor-state") === "Editor: Ready", "the editor quit without an answer");
+    await card("1 change", "Not saved", "Save Blueprint");
+    await editorMenu("quit");
+    await until("an answer to the quit", async () => await visible("#confirm") || (await text("#editor-state")) === "Stopped", 200);
+    expect(await visible("#confirm"), "the editor quit without a question about the unsaved asset");
+    const asked = `${await text("#confirm-h")}: ${await text("#confirm-p")}`;
+    expect(asked.startsWith("Unsaved changes") && asked.includes("BP_Unsaved") && (await text("#confirm-b")).includes("Save and continue"), asked);
+    expect(await text("#editor-state") === "Ready", "the editor quit without an answer");
     await shot("7-unsaved");
-    await click("#notice-discard");
-    await state("Down");
+    await press("#confirm", "Discard and continue");
+    await state("Stopped");
     return asked;
   });
 
   await step("a stored key can be deleted", async () => {
-    await configure({});
-    await click("#delete-key");
-    await until("no stored key", async () => await visible("#settings-dialog") && !await visible("#delete-key"), 10);
+    await openSettings("models");
+    await press("[data-provider=anthropic]", "Manage");
+    await press("[data-provider=anthropic]", "Remove key");
+    await until("no stored key", async () => await visible('[data-vendor="Anthropic"]') && !await visible("[data-provider=anthropic]"), 10);
     keyStored = false;
   });
 

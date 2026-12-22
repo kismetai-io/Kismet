@@ -5,7 +5,7 @@ use crate::project::{absolute, read_json, Project};
 use crate::platform::{crash_folders, editor_log, processes_named, Process, ProcessId};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 use std::time::Duration;
@@ -128,6 +128,20 @@ impl Lock {
         self.with_server_token("POST", "/api/v1/authority/revoke", Some(json!({ "grant_id": grant })), timeout).map(|_| ())
     }
 
+    /// Saves one asset, for a person who asked for it.
+    pub fn save_asset(&self, asset: &str) -> Result<()> {
+        let grant = self.grant_edits()?;
+        let saved = self.connect().and_then(|stream| self.call_tool(stream, "manage_asset", &json!({ "action": "save", "asset_path": asset })));
+        let _ = self.revoke(&grant, Duration::from_secs(5));
+        match saved? {
+            (_, false) => Ok(()),
+            (text, true) => {
+                let why = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(String::from));
+                bail!("{}", why.unwrap_or(text))
+            }
+        }
+    }
+
     /// Runs one plugin tool over MCP: (text, failed).
     pub fn call_tool(&self, stream: TcpStream, name: &str, arguments: &Value) -> Result<(String, bool)> {
         if !self.config_dir.join("mcp_token").is_file() {
@@ -229,6 +243,22 @@ fn names_pid(folder: &str) -> Option<u32> {
     folder.split_once("-pid-")?.1.split('-').next()?.parse().ok()
 }
 
+/// The end of an editor's log, from the line that says why it ended when there is one.
+pub fn log_end(path: &Path) -> Result<String> {
+    const TAIL: u64 = 256 * 1024;
+    const LINES: usize = 40;
+    let mut file = std::fs::File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let size = file.metadata()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw)?;
+    let text = String::from_utf8_lossy(&raw);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let why = lines.iter().position(|l| ["Assertion failed", "Fatal error", "Unhandled Exception", "Ensure condition failed"].iter().any(|w| l.contains(w)));
+    let start = why.unwrap_or(lines.len().saturating_sub(LINES));
+    Ok(lines[start..].iter().take(LINES).copied().collect::<Vec<_>>().join("\n"))
+}
+
 pub fn require_lock(project: &Project, pid: u32) -> Result<Lock> {
     match read_lock(project) {
         Some(lock) if lock.pid == pid => Ok(lock),
@@ -284,6 +314,18 @@ mod tests {
         ] {
             assert!(!names_project(line, project), "{line}");
         }
+    }
+
+    #[test]
+    fn the_end_of_a_log_starts_where_the_editor_says_why() {
+        let file = std::env::temp_dir().join(format!("kismet-log-{}.log", std::process::id()));
+        let plain = (0..100).map(|i| format!("line {i}\n")).collect::<String>();
+        std::fs::write(&file, &plain).unwrap();
+        let end = log_end(&file).unwrap();
+        assert!(end.starts_with("line 60") && end.ends_with("line 99"), "{end}");
+        std::fs::write(&file, format!("{plain}Assertion failed: Door [Door.cpp:42]\n\nstack\n")).unwrap();
+        assert_eq!(log_end(&file).unwrap(), "Assertion failed: Door [Door.cpp:42]\nstack");
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

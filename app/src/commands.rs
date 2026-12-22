@@ -300,7 +300,9 @@ impl Session {
             let ready = self.try_ready()?;
             let record = self.store.read()?;
             self.out.transitions();
-            if ready {
+            // The window watches the editor too and may have seen it answer first. Then `try_ready` moved
+            // nothing, and the record read after it says Ready.
+            if ready || record.state == State::Ready {
                 return Ok(started.elapsed().as_secs_f64());
             }
             if record.state != State::Launching {

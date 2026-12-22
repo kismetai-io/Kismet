@@ -215,6 +215,30 @@ impl Files {
         Ok(format!("edited {name} at line {line}{places}"))
     }
 
+    /// The path below the project folder, with one spelling for each file.
+    pub fn name(&self, given: &str) -> String {
+        self.resolve(given).map_or_else(|_| given.to_string(), |path| self.relative(&path))
+    }
+
+    /// The whole text of a file the tools may write, or None when there is none.
+    pub fn current(&self, given: &str) -> Result<Option<String>> {
+        let path = self.writable(given)?;
+        path.exists().then(|| self.load(&path)).transpose()
+    }
+
+    /// Makes a file exactly this text, or deletes it.
+    pub fn put(&self, given: &str, text: Option<&str>) -> Result<()> {
+        let path = self.writable(given)?;
+        match text {
+            Some(text) => {
+                fs::create_dir_all(path.parent().context("no folder")?)?;
+                self.store(&path, text.to_string())
+            }
+            None if path.exists() => fs::remove_file(&path).with_context(|| format!("cannot delete {}", self.relative(&path))),
+            None => Ok(()),
+        }
+    }
+
     /// Creates a file, or replaces all of it.
     pub fn write(&self, given: &str, content: &str) -> Result<String> {
         let path = self.writable(given)?;

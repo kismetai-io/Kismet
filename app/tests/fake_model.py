@@ -14,6 +14,7 @@ assistant message, so the script position comes from the history the client send
   "absent": "regex"                  the same, but it must not match
   "say": "..."                       text before the tool call
   "wait": 5                          seconds before the answer starts
+  "tokens": 48200                    how many input tokens the answer reports, 100 without it
 
 "$1" in a text is the first group of the step's "expect". Without a script the answer is "No script."
 
@@ -126,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("content-type", "text/event-stream")
         self.send_header("transfer-encoding", "chunked")
         self.end_headers()
-        usage = {"input_tokens": 100, "output_tokens": 1}
+        usage = {"input_tokens": step.get("tokens", 100), "output_tokens": 1}
         self.event("message_start", message={"id": "msg_fake", "type": "message", "role": "assistant",
                    "model": body.get("model"), "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage})
         block = 0

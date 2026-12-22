@@ -208,7 +208,7 @@ fn run_agent(project: &Project, store: &Store, options: &RunOptions, json: bool)
         settings.editor_args = options.editor_args.clone();
     }
     let prompt = options.prompt.clone().unwrap_or("Continue where you stopped.".into());
-    let request = agent::Request { prompt, session, read_only: options.read_only, settings };
+    let request = agent::Request { prompt, session, read_only: options.read_only, approve: None, key_env: None, settings };
     let cancel = Cancel::default();
     platform::on_console_stop(&cancel);
     let observe: Observer = if json { Arc::new(|event| println!("{event}")) } else { Arc::new(|event| print_event(&event)) };

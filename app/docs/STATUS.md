@@ -126,7 +126,8 @@ There are no Live Coding cases in this suite on either system.
   Settings ask whether a key exists without reading it, and name the store the system has. The key is not written to a
   file or a log and is not sent to the window; both tests search their work folders for it.
 - **The window was driven, with limits.** WKWebView has no debugging port, so with `KISMET_DESKTOP_DEBUG_PORT` set the app
-  serves two things on 127.0.0.1 (`desktop/src/debug_macos.rs`): run one script in the page, and draw the page to a PNG.
+  serves three things on 127.0.0.1 (`desktop/src/debug_macos.rs`): run one script in the page, draw the page to a PNG, and
+  set the size of the page.
   `window_test.mjs` uses them. That is the real app, its real window and web view, a real editor and the real commands
   behind the buttons. It is **not** real input: a click is the element's `click()`, typed text is inserted, and the
   system's file dialog (Browse) is not driven. No screen capture was used, and no permission was asked for.
@@ -161,6 +162,20 @@ There are no Live Coding cases in this suite on either system.
 | Quit asks about unsaved work, Discard quits | pass |
 | A stored key can be deleted | pass |
 | The page had no errors; the key is in no file | pass |
+
+### The window after the mockup parity work
+
+The window was redrawn from the mockup (`docs/app-mockup` in the workspace repository, with `PARITY.md` and pairs of screenshots).
+The images in `docs/screens/mac` and the table above show the window before that. `window_test.mjs` follows the new page, and it has
+three more steps. Run on the built app (not the installed one) with the stand-in host:
+
+| Step | Result |
+|---|---|
+| The steps of the table above, on the new page | pass; choosing a file in the system's dialog is skipped on macOS |
+| The agent asks before a rebuild, once per task | pass, part of the C++ run |
+| Revert puts a file back, Undo revert brings the change again | pass |
+| A refused rebuild does not run and holds the queue, Resume allows it | pass, 34 s |
+| A session is renamed and deleted | pass |
 
 ### The plugin on macOS
 
@@ -308,6 +323,29 @@ From milestones 3 to 6:
 - `Cargo.toml`, `desktop/Cargo.toml`, `Cargo.lock`: macOS-only dependencies (`security-framework`, `objc2`, `block2`).
 - `README.md`, `.github/workflows/app.yml` (script syntax checks on both runners).
 - Plugin: `JournalRecoveryTest.cpp`, the Windows case inside `#if PLATFORM_WINDOWS`, unchanged. Rerun the plugin suite.
+
+From the mockup parity work (see `docs/app-mockup/PARITY.md` in the workspace repository):
+
+- **The whole page is new and shared**: `desktop/ui/{index.html,style.css,app.js,model.js}`, and the new `dom.js`, `state.js`,
+  `thread.js`, `composer.js`, `editor.js`, `projects.js`, `settings.js` and `help.js`. Text that names a system (key store, shortcut keys,
+  path examples) is chosen at run time. The Windows variants of it have not been seen on a screen.
+- `desktop/tauri.conf.json`: the smallest window is 480 points wide, not 760, so that the narrow layouts can be reached.
+- `desktop/src/main.rs`: new commands for the project list, the approval, revert, session rename and delete, unsaved assets, the crash
+  log, attached files, local model servers, and `open_place` (key pages, documentation, log folder). `start_run` takes
+  `allow_restart`. The file dialog now picks several projects.
+- `src/run.rs`: `Request` has `approve` and `key_env`. The effort goes to the host when one is chosen. A key is looked for in
+  `KISMET_API_KEY`, then the key store, then the provider's own variable. The command line passes neither and behaves as before.
+- `src/tools.rs`: `restart_editor` asks `approve` first and answers `DECLINED`, or `STOPPED` when the run was stopped during the
+  question. Edits note the text before and after for `undo`.
+- `src/undo.rs` (new): what a run changed in text files, in `<supervisor>/undo/<session>/<turn>.json`. `src/local.rs` (new): asks
+  Ollama and LM Studio on 127.0.0.1 for their models. `src/discover.rs` (new): the projects Unreal Editor remembers, and a
+  walk through the home folder. It reads `AppData\Local\UnrealEngine` on Windows; only the macOS layout was tried with real files.
+- `src/sessions.rs`: titles, deletion, and whether a session stopped or left assets unsaved. `src/home.rs`: `projects.json`,
+  `approvals.json` and the `effort` setting. `src/files.rs`, `src/editor.rs`, `src/project.rs`: helpers for the above.
+- `src/commands.rs`: `launch` also succeeds when the window's watcher saw the editor become Ready first.
+- `desktop/test/window_test.mjs` follows the new page, on both systems. On Windows the file dialog adds a project to the list, which is
+  then opened with a click. The app is started without `ANTHROPIC_API_KEY`.
+- `tests/fake_model.py`: a step may set `tokens`. `tests/standin_host.py`: sends `token_stats` and answers `update_todos` itself.
 
 Checked from the Mac: `cargo check` and clippy for `x86_64-pc-windows-msvc` pass for the core crate. They do not work for the
 desktop crate (its resource compiler is missing here), so that crate's Windows build is checked by CI only.
