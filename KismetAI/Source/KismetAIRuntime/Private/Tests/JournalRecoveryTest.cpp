@@ -24,6 +24,11 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+#if !PLATFORM_WINDOWS
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 using namespace KismetAITestFakes;
 
 constexpr auto JournalRecoveryTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
@@ -835,9 +840,20 @@ bool FJournalRecovery_AppendWhileRead::RunTest(const FString& Parameters)
 		return FKismetAISessionStorage::AppendEntry(File.SessionId, Entry);
 	};
 	{
+#if PLATFORM_WINDOWS
 		const TUniquePtr<IFileHandle> Reader(Platform.OpenRead(*File.Path(), /*bAllowWrite*/ true));
 		TestTrue(TEXT("the file is open for reading"), Reader.IsValid());
 		TestTrue(TEXT("a reader that allows writers does not matter"), Append(TEXT("second \u00e9")));
+#else
+		// Here another program reads a file without asking anybody. The engine's own
+		// reader is no stand-in for one: in a Mac editor it locks the file against
+		// writers whatever bAllowWrite says, and that is the next case.
+		const FString FullPath = IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*File.Path());
+		const int Reader = open(TCHAR_TO_UTF8(*FullPath), O_RDONLY);
+		TestTrue(TEXT("the file is open for reading"), Reader != -1);
+		TestTrue(TEXT("a reader that allows writers does not matter"), Append(TEXT("second \u00e9")));
+		if (Reader != -1) { close(Reader); }
+#endif
 	}
 	TUniquePtr<IFileHandle> Blocker(Platform.OpenRead(*File.Path()));
 	TestTrue(TEXT("the file is open again"), Blocker.IsValid());
