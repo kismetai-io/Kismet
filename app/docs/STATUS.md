@@ -1,6 +1,6 @@
 # MVP status
 
-Branch `app-mvp`, from `runtime-host-program` rebased on `main` (0.10.6). Pushed to `origin/app-mvp`; no pull request is open.
+Branch `app`, pushed to `origin/app`; no pull request is open. It was `app-mvp`, from `runtime-host-program` rebased on `main` (0.10.6), and the macOS port was `app-mac`: both names below mean `app` now.
 
 | Milestone | State |
 |---|---|
@@ -13,7 +13,7 @@ Branch `app-mvp`, from `runtime-host-program` rebased on `main` (0.10.6). Pushed
 
 ## macOS port
 
-Branch `app-mac`, from `app-mvp`, pushed to `origin/app-mac`. Milestone 1 was done on the Windows PC. The rest is being
+Now on branch `app` (it was `app-mac`, from `app-mvp`). Milestone 1 was done on the Windows PC. The rest is being
 done on a Mac: Apple M3 Pro, 18 GB, macOS 27.2.1, Xcode 16.4, UE 5.8.4 from the launcher (no source engine).
 
 | Milestone | State |
@@ -328,7 +328,7 @@ From the mockup parity work (see `docs/app-mockup/PARITY.md` in the workspace re
 
 - **The whole page is new and shared**: `desktop/ui/{index.html,style.css,app.js,model.js}`, and the new `dom.js`, `state.js`,
   `thread.js`, `composer.js`, `editor.js`, `projects.js`, `settings.js` and `help.js`. Text that names a system (key store, shortcut keys,
-  path examples) is chosen at run time. The Windows variants of it have not been seen on a screen.
+  path examples) is chosen at run time. The Windows variants were seen on a screen in the rerun below.
 - `desktop/tauri.conf.json`: the smallest window is 480 points wide, not 760, so that the narrow layouts can be reached.
 - `desktop/src/main.rs`: new commands for the project list, the approval, revert, session rename and delete, unsaved assets, the crash
   log, attached files, local model servers, and `open_place` (key pages, documentation, log folder). `start_run` takes
@@ -339,7 +339,7 @@ From the mockup parity work (see `docs/app-mockup/PARITY.md` in the workspace re
   question. Edits note the text before and after for `undo`.
 - `src/undo.rs` (new): what a run changed in text files, in `<supervisor>/undo/<session>/<turn>.json`. `src/local.rs` (new): asks
   Ollama and LM Studio on 127.0.0.1 for their models. `src/discover.rs` (new): the projects Unreal Editor remembers, and a
-  walk through the home folder. It reads `AppData\Local\UnrealEngine` on Windows; only the macOS layout was tried with real files.
+  walk through the home folder. It reads `AppData\Local\UnrealEngine` on Windows; the rerun below tried it with a file a Windows editor wrote, and fixed it.
 - `src/sessions.rs`: titles, deletion, and whether a session stopped or left assets unsaved. `src/home.rs`: `projects.json`,
   `approvals.json` and the `effort` setting. `src/files.rs`, `src/editor.rs`, `src/project.rs`: helpers for the above.
 - `src/commands.rs`: `launch` also succeeds when the window's watcher saw the editor become Ready first.
@@ -350,6 +350,63 @@ From the mockup parity work (see `docs/app-mockup/PARITY.md` in the workspace re
 Checked from the Mac: `cargo check` and clippy for `x86_64-pc-windows-msvc` pass for the core crate. They do not work for the
 desktop crate (its resource compiler is missing here), so that crate's Windows build is checked by CI only.
 
+### Rerun on Windows: results
+
+Done on `fbd0c34`, on a Windows 11 Pro PC (build 26300, i5-14600K, 32 GB, RTX 4060) with Visual Studio 2022 Build Tools
+17.14 (MSVC 14.44, cl 19.44.35230), Windows SDK 10.0.26100, Rust 1.100.1, Node 22.24 and Python 3.12. There is no launcher
+engine on it: one source build of UE 5.8.4 (`5.8.4-release`) was used for the agent host, the editor and the test project.
+The host was the real one, built here as `KismetAgentHost Win64 Shipping`, in every run; `tests/standin_host.py` was not used.
+
+| Check | Result |
+|---|---|
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Clean |
+| `cargo test --workspace --locked` | 59 of 59 |
+| `node --test desktop\test\model.test.mjs` | 41 of 41 |
+| `agent-host\host_test.py` with the Shipping host | 11 of 11 |
+| `tests\run_test.py` with `kismet.exe`, a real editor and the real host | 8 of 8 and the key check |
+| `desktop\test\window_test.mjs` against the built `kismet-desktop.exe` | 16 of 16, with the Windows file dialog |
+| The plugin suite, `kismet test KismetAI`, headless | 1327 of 1327 (the Mac reported 1331) |
+| `desktop\installer.ps1` | A setup .exe of 7.8 MB |
+| The setup .exe with `/S`, then `window_test.mjs` against the installed app | 16 of 16. The host it started was `KismetAgentHost.exe` in the install folder |
+| The uninstaller with `/DELETEAPPDATA /S` | Nothing left: no install folder, no `dev.kismet.desktop` data, no `.kismet-app`, no registry key, no shortcut, no stored key, no process |
+
+Faults found and fixed, both in shared code:
+
+- `desktop/ui/model.js`: the lines under a failed rebuild had lost the compiler's code (`C2065`). The window test looks for
+  it on Windows and failed. The code is shown again where a diagnostic has one. `f31ff7e`.
+- `src/discover.rs`: Unreal Editor writes `C:/Work/Game/Game.uproject` in `EditorSettings.ini` on Windows. "Found on this
+  computer" showed that text, and a project that the editor's list and "Scan my folders" both found was offered twice. The
+  paths now get the system's separator, and the walk's start folder is joined part by part. On macOS both give the same
+  path as before. Tried with the file a 5.8 editor wrote here, placed under a stand-in home folder. `fbd0c34`.
+
+Seen in the real window, with the real host and the scripted model:
+
+- Shortcuts say Ctrl and work: Ctrl+B, Ctrl+K, Ctrl+N, Ctrl+, and Esc. The Windows key with B does nothing.
+- The key field says "Kept in Windows Credential Manager". Paths in the project list and in "Add projects…" have
+  backslashes. An attached file is shown as its path inside the project, with forward slashes.
+- No horizontal overflow at 1180, 880, 700 and 480 wide, at 125% and at 150%.
+- The plan (`update_todos`) draws as a list with its count and "Step 1 of 3". Context use and cost (`token_stats`) draw as
+  "64,050/1M tokens (6%) · $0.70 (estimate) · Turn 4".
+- The chosen effort reaches the provider: the request body has `"output_config":{"effort":"low"}` after `/effort low`.
+- A run with a failed `create_asset` ended as `uncertain` and drew "Ended, and the effect of one call is not known".
+- Ending the editor drew "Crashed" within 4 seconds, the banner with "Reopen editor", and the crash log.
+- A message sent during a run is queued, and Stop keeps it for the next message.
+
+Known after this rerun:
+
+- **A PC with an older Visual C++ runtime cannot start the editor from kismet.** UE 5.8.4 shows a message box ("Visual C++
+  redistributable version … is outdated") before its window, so `kismet launch` and every test that starts a windowed editor
+  wait and fail. Here the 14.50 runtime files were put beside the editor instead of installing them. kismet does not check for this.
+- Inter and JetBrains Mono are not in the app. On a PC without them the page is drawn in Segoe UI and Consolas.
+- Scroll bars are the system's dark ones, with arrows.
+- After a run was stopped while the editor was already down from an earlier crash, the card said "Unreal Editor crashed
+  while the agent was working". A test asks for this wording when both are true, so it was left.
+- When the window test was ended in the middle of a request, one `curl.cfg` with the test's key stayed in the transport
+  scratch folder. It did not happen again in three full runs, and the cause was not looked for.
+
+Not verified on Windows: a file dropped on the message box from Explorer (the same command was called with Windows paths
+instead); a run that ends as `partial`; the window on a real 150% display (the scale was set through the debug port);
+the comparison with the mockup; a run with a real model.
 ### Done when, on macOS
 
 | Condition | True? | Evidence, from the final code |
