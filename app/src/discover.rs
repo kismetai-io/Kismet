@@ -56,8 +56,14 @@ fn recent_entry(value: &str) -> Option<(String, PathBuf)> {
         }
         None => (value.trim(), ""),
     };
-    let path = PathBuf::from(path);
+    let path = native(path);
     (path.is_absolute() && is_uproject(&path)).then(|| (time.to_string(), path))
+}
+
+/// The editor writes `C:/Work/Game/Game.uproject` on Windows too. With the system's own separator
+/// the path is the same text as one the app got elsewhere.
+fn native(path: &str) -> PathBuf {
+    PathBuf::from(path.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
 /// What the editor remembers, newest first, and the folders it made projects in.
@@ -70,7 +76,7 @@ fn editor_records(home: &Path) -> (Vec<Recent>, Vec<PathBuf>) {
             if let Some(value) = line.strip_prefix("RecentlyOpenedProjectFiles=") {
                 recent.extend(recent_entry(value).map(|(opened, path)| Recent { path, opened, engine: engine.clone() }));
             } else if let Some(value) = line.strip_prefix("CreatedProjectPaths=") {
-                folders.push(PathBuf::from(value.trim()));
+                folders.push(native(value.trim()));
             }
         }
     }
@@ -104,7 +110,7 @@ pub fn recent_in_unreal(home: &Path) -> Vec<Recent> {
 /// home folder, and the folder macOS shares between users.
 pub fn folders(home: &Path) -> Vec<(PathBuf, usize)> {
     let mut roots: Vec<(PathBuf, usize)> = editor_records(home).1.into_iter().map(|dir| (dir, 2)).collect();
-    roots.push((home.join("Documents/Unreal Projects"), 2));
+    roots.push((home.join("Documents").join("Unreal Projects"), 2));
     roots.push((home.to_path_buf(), 5));
     roots.push((PathBuf::from("/Users/Shared"), 3));
     roots
@@ -186,6 +192,35 @@ mod tests {
         assert_eq!(recent.iter().map(|r| &r.path).collect::<Vec<_>>(), [&new, &old]);
         assert_eq!((recent[0].opened.as_str(), recent[0].engine.as_str()), ("2026.05.10-09.34.21", "5.8"));
         assert_eq!(folders(&home)[0], (home.join("Made"), 2));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// The line is what a 5.8 editor wrote on Windows: forward slashes after the drive.
+    #[cfg(windows)]
+    #[test]
+    fn the_editors_list_on_windows_gives_paths_with_backslashes() {
+        let home = temp("records-windows");
+        let game = project(&home.join("Work").join("Game"), "Game");
+        let config = home.join(r"AppData\Local\UnrealEngine\5.8\Saved\Config\WindowsEditor");
+        fs::create_dir_all(&config).unwrap();
+        let slashes = |p: &Path| p.display().to_string().replace('\\', "/");
+        let text = format!(
+            "[/Script/UnrealEd.EditorSettings]\nRecentlyOpenedProjectFiles=(ProjectName=\"{}\",LastOpenTime=2026.12.23-01.42.31)\nCreatedProjectPaths={}\n",
+            slashes(&game),
+            slashes(&home.join("Made")),
+        );
+        fs::write(config.join("EditorSettings.ini"), text).unwrap();
+
+        let recent = recent_in_unreal(&home);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].path.to_string_lossy(), game.to_string_lossy());
+        assert_eq!((recent[0].opened.as_str(), recent[0].engine.as_str()), ("2026.12.23-01.42.31", "5.8"));
+        assert_eq!(folders(&home)[0].0.to_string_lossy(), home.join("Made").to_string_lossy());
+        // A walk gives the same text for the same file, so the two sources can be told apart.
+        let usual = project(&home.join("Documents").join("Unreal Projects").join("Usual"), "Usual");
+        let walked = scan(&folders(&home), Duration::from_secs(5));
+        assert!(walked.iter().any(|p| p.to_string_lossy() == usual.to_string_lossy()), "{walked:?}");
+        assert!(walked.iter().any(|p| p.to_string_lossy() == game.to_string_lossy()), "{walked:?}");
         fs::remove_dir_all(&home).unwrap();
     }
 
