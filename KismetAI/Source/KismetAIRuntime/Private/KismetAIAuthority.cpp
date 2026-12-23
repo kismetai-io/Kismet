@@ -386,10 +386,11 @@ FKismetAIOperation KismetAIAuthority::DescribeOperation(const FString& ToolName,
 
 	static const TSet<FString> BlueprintEditTools = {
 		TEXT("write_blueprint"), TEXT("compile_blueprint"), TEXT("edit_blueprint"), TEXT("insert_node"),
+		TEXT("patch_blueprint"),
 		TEXT("layout_graph"), TEXT("manage_blueprint"), TEXT("manage_components"), TEXT("manage_state_machine"),
 	};
 	static const TSet<FString> MaterialEditTools = {
-		TEXT("create_material_expression"), TEXT("edit_material"), TEXT("compile_material"), TEXT("manage_material"),
+		TEXT("create_material_expression"), TEXT("edit_material"), TEXT("patch_material"), TEXT("compile_material"), TEXT("manage_material"),
 	};
 	static const TSet<FString> ReadableBatchTools = {
 		TEXT("manage_blueprint"), TEXT("manage_components"), TEXT("manage_state_machine"), TEXT("manage_animation"),

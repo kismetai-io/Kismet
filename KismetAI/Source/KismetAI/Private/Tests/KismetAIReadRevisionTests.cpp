@@ -11,6 +11,7 @@
 #include "KismetAIToolExecutor.h"
 #include "KismetAIPersistence.h"
 #include "KismetAIReadRevision.h"
+#include "KismetAIBatchRecovery.h"
 #include "KismetAISessionStorage.h"
 #include "Misc/ScopeExit.h"
 #include "BlueprintActionDatabase.h"
@@ -793,3 +794,449 @@ bool FReadRevision_PinTypeCoverage::RunTest(const FString& Parameters)
 	}
 	return true;
 }
+
+// Edits sent in one turn share the revision they were planned against; the
+// run's own edits do not make each other stale, in either way of naming it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReadRevision_SameTurnBatch, "KismetAI.ReadRevision.SameTurnEditsShareRevision", KismetAIReadRevisionTest::Flags)
+bool FReadRevision_SameTurnBatch::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIReadRevisionTest;
+	using namespace KismetAIRunEntryHarness;
+	FFixture F;
+	if (!TestNotNull(TEXT("fixture"), F.Blueprint)) return false;
+	FKismetAIScopedTestGrant Grant({ EKismetAIEntryPoint::Panel }, EKismetAIAuthorityOp::Edit, { *F.Mount.Scope() });
+	const FString Token = Revision(Call(TEXT("read_blueprint"), F.Read()));
+	const auto Run = RunScript({
+		ToolTurn(TEXT("read"), TEXT("read_blueprint"), F.Read()),
+		ResponseTurn({
+			ToolUseBlock(TEXT("first"), TEXT("edit_blueprint"), F.Edit(Token, TEXT("3.25"))),
+			ToolUseBlock(TEXT("omitted"), TEXT("edit_blueprint"), F.Edit(FString(), TEXT("4.25"))),
+			ToolUseBlock(TEXT("third"), TEXT("edit_blueprint"), F.Edit(Token, TEXT("5.25"))) }, TEXT("tool_use")),
+		ToolTurn(TEXT("later_turn"), TEXT("edit_blueprint"), F.Edit(Token, TEXT("8.25"))),
+		TextTurn(TEXT("done"))
+	});
+	for (const TCHAR* Id : { TEXT("first"), TEXT("omitted"), TEXT("third") })
+	{
+		TestTrue(FString::Printf(TEXT("%s edit applied"), Id), Succeeded(Run.Tools.FindRef(Id)));
+	}
+	TestEqual(TEXT("the old revision is stale again in the next turn"), ErrorCode(Run.Tools.FindRef(TEXT("later_turn"))), FString(TEXT("ASSET_REVISION_CONFLICT")));
+	TestTrue(TEXT("last edit of the batch stands"), F.Pin()->DefaultValue.StartsWith(TEXT("5.25")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReadRevision_SameTurnHumanEdit, "KismetAI.ReadRevision.HumanEditInsideBatchConflicts", KismetAIReadRevisionTest::Flags)
+bool FReadRevision_SameTurnHumanEdit::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIReadRevisionTest;
+	using namespace KismetAIRunEntryHarness;
+	FFixture F;
+	if (!TestNotNull(TEXT("fixture"), F.Blueprint)) return false;
+	FKismetAIScopedTestGrant Grant({ EKismetAIEntryPoint::Panel }, EKismetAIAuthorityOp::Edit, { *F.Mount.Scope() });
+	const FString Token = Revision(Call(TEXT("read_blueprint"), F.Read()));
+	const auto Run = RunScript({
+		ToolTurn(TEXT("read"), TEXT("read_blueprint"), F.Read()),
+		ResponseTurn({
+			ToolUseBlock(TEXT("first"), TEXT("edit_blueprint"), F.Edit(Token, TEXT("3.25"))),
+			ToolUseBlock(TEXT("explicit"), TEXT("edit_blueprint"), F.Edit(Token, TEXT("4.25"))),
+			ToolUseBlock(TEXT("omitted"), TEXT("edit_blueprint"), F.Edit(FString(), TEXT("5.25"))) }, TEXT("tool_use")),
+		TextTurn(TEXT("done"))
+	}, FString(), [&](const FString& Id)
+	{
+		if (Id == TEXT("first")) F.Pin()->DefaultValue = TEXT("9.75");
+	});
+	TestTrue(TEXT("first edit applied"), Succeeded(Run.Tools.FindRef(TEXT("first"))));
+	for (const TCHAR* Id : { TEXT("explicit"), TEXT("omitted") })
+	{
+		TestEqual(FString::Printf(TEXT("%s edit conflicts"), Id), ErrorCode(Run.Tools.FindRef(Id)), FString(TEXT("ASSET_REVISION_CONFLICT")));
+	}
+	TestEqual(TEXT("human value survives"), F.Pin()->DefaultValue, FString(TEXT("9.75")));
+	return true;
+}
+
+// The 2026-12-18 hero run: Create Widget has no class yet, so the graph does not
+// compile, and the model asks for four equal input nodes in the same turn.
+// All of them are wanted; the same edit in a later turn is still a replay.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReadRevision_IdenticalInsertsInBatch, "KismetAI.ReadRevision.IdenticalInsertsInOneTurn", KismetAIReadRevisionTest::Flags)
+bool FReadRevision_IdenticalInsertsInBatch::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIReadRevisionTest;
+	using namespace KismetAIRunEntryHarness;
+	FFixture F;
+	if (!TestNotNull(TEXT("fixture"), F.Blueprint)) return false;
+	FKismetAIScopedTestGrant Grant({ EKismetAIEntryPoint::Panel }, EKismetAIAuthorityOp::Edit, { *F.Mount.Scope() });
+	auto Insert = [&F](const TCHAR* Node, const TCHAR* Class)
+	{
+		TSharedPtr<FJsonObject> Args = MakeShared<FJsonObject>();
+		Args->SetStringField(TEXT("blueprint"), F.Blueprint->GetPathName());
+		Args->SetStringField(TEXT("node"), Node);
+		if (Class) Args->SetStringField(TEXT("class"), Class);
+		return Args;
+	};
+	// Wired to BeginPlay, or the compiler drops the node and reports nothing.
+	// Each of the five inserts compiles once; the refused one does not.
+	AddExpectedError(TEXT("must have a class specified"), EAutomationExpectedErrorFlags::Contains, 5);
+	const TSharedPtr<FJsonObject> Widget = Insert(TEXT("Create Widget"), nullptr);
+	TSharedPtr<FJsonObject> BeginPlay = MakeShared<FJsonObject>();
+	BeginPlay->SetStringField(TEXT("node"), TEXT("K2Node_Event_0"));
+	Widget->SetObjectField(TEXT("connect_from"), BeginPlay);
+	const TCHAR* KeyState = TEXT("Get Input Analog Key State");
+	const TCHAR* Controller = TEXT("PlayerController");
+	const int32 NodesBefore = F.Blueprint->UbergraphPages[0]->Nodes.Num();
+	const auto Run = RunScript({
+		ToolTurn(TEXT("read"), TEXT("read_blueprint"), F.Read()),
+		ResponseTurn({
+			ToolUseBlock(TEXT("widget"), TEXT("insert_node"), Widget),
+			ToolUseBlock(TEXT("key_w"), TEXT("insert_node"), Insert(KeyState, Controller)),
+			ToolUseBlock(TEXT("key_s"), TEXT("insert_node"), Insert(KeyState, Controller)),
+			ToolUseBlock(TEXT("key_a"), TEXT("insert_node"), Insert(KeyState, Controller)),
+			ToolUseBlock(TEXT("key_d"), TEXT("insert_node"), Insert(KeyState, Controller)) }, TEXT("tool_use")),
+		ToolTurn(TEXT("later_turn"), TEXT("insert_node"), Insert(KeyState, Controller)),
+		TextTurn(TEXT("done"))
+	});
+	for (const TCHAR* Id : { TEXT("widget"), TEXT("key_w"), TEXT("key_s"), TEXT("key_a"), TEXT("key_d") })
+	{
+		TestTrue(FString::Printf(TEXT("%s inserted"), Id), Succeeded(Run.Tools.FindRef(Id)));
+	}
+	TestTrue(TEXT("the batch ran on a Blueprint that does not compile"), F.Blueprint->Status == BS_Error);
+	TestEqual(TEXT("the same insert in a later turn is refused"), ErrorCode(Run.Tools.FindRef(TEXT("later_turn"))), FString(TEXT("RECONCILIATION_REQUIRED")));
+	TestEqual(TEXT("exactly the five requested nodes exist"), F.Blueprint->UbergraphPages[0]->Nodes.Num(), NodesBefore + 5);
+	return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// patch_blueprint: several nodes, their values and their wires as one checked,
+// all-or-nothing change. Every test goes through the real executor and checks
+// the live graph, not only the reply.
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace KismetAIPatchTest
+{
+	using namespace KismetAIReadRevisionTest;
+
+	struct FPatch
+	{
+		TSharedPtr<FJsonObject> Args = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Nodes;
+		TArray<TSharedPtr<FJsonValue>> Wires;
+
+		explicit FPatch(const UBlueprint* Blueprint) { Args->SetStringField(TEXT("blueprint"), Blueprint->GetPathName()); }
+
+		FPatch& Node(const TCHAR* Id, const TCHAR* Menu, const TCHAR* Class = nullptr,
+			std::initializer_list<TPair<FString, FString>> Defaults = {})
+		{
+			TSharedPtr<FJsonObject> Spec = MakeShared<FJsonObject>();
+			Spec->SetStringField(TEXT("id"), Id);
+			Spec->SetStringField(TEXT("node"), Menu);
+			if (Class) Spec->SetStringField(TEXT("class"), Class);
+			if (Defaults.size() > 0)
+			{
+				TSharedPtr<FJsonObject> Values = MakeShared<FJsonObject>();
+				for (const TPair<FString, FString>& Value : Defaults) Values->SetStringField(Value.Key, Value.Value);
+				Spec->SetObjectField(TEXT("defaults"), Values);
+			}
+			Nodes.Add(MakeShared<FJsonValueObject>(Spec));
+			return *this;
+		}
+		FPatch& Wire(const TCHAR* From, const TCHAR* To)
+		{
+			TSharedPtr<FJsonObject> Spec = MakeShared<FJsonObject>();
+			Spec->SetStringField(TEXT("from"), From);
+			Spec->SetStringField(TEXT("to"), To);
+			Wires.Add(MakeShared<FJsonValueObject>(Spec));
+			return *this;
+		}
+		FToolCallOutcome Send(const TCHAR* Flag = nullptr)
+		{
+			Args->SetArrayField(TEXT("nodes"), Nodes);
+			Args->SetArrayField(TEXT("connections"), Wires);
+			if (Flag) Args->SetBoolField(Flag, true);
+			return Call(TEXT("patch_blueprint"), Args);
+		}
+	};
+
+	// The fixture's node is built by hand. Give it the state every editor-placed
+	// node has (EnabledState for a development-only Print String), or the first
+	// undo derives it and the graph no longer equals its baseline.
+	static void Settle(FFixture& F)
+	{
+		F.Print->PostPlacedNewNode();
+		FKismetEditorUtilities::CompileBlueprint(F.Blueprint);
+		FKismetAIMutationOutcome Saved;
+		KismetAIPersistence::SaveExplicitly(F.Blueprint, Saved);
+	}
+
+	static bool Flag(const FToolCallOutcome& Result, const TCHAR* Field)
+	{
+		bool bValue = false;
+		return Result.Typed.Data.IsValid() && Result.Typed.Data->TryGetBoolField(Field, bValue) && bValue;
+	}
+
+	static FString Problems(const FToolCallOutcome& Result)
+	{
+		FString Out;
+		const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+		if (Result.Typed.Data.IsValid() && Result.Typed.Data->TryGetArrayField(TEXT("problems"), List))
+		{
+			for (const TSharedPtr<FJsonValue>& Entry : *List)
+			{
+				const TSharedPtr<FJsonObject> Obj = Entry->AsObject();
+				Out += FString::Printf(TEXT("[%s] %s: %s\n"), *Obj->GetStringField(TEXT("error_code")),
+					*Obj->GetStringField(TEXT("where")), *Obj->GetStringField(TEXT("error")));
+			}
+		}
+		return Out;
+	}
+
+	// The real node behind one of the patch's ids, from the reply.
+	static UEdGraphNode* Find(const FToolCallOutcome& Result, UEdGraph* Graph, const TCHAR* Id)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* List = nullptr;
+		if (!Result.Typed.Data.IsValid() || !Result.Typed.Data->TryGetArrayField(TEXT("nodes"), List)) return nullptr;
+		for (const TSharedPtr<FJsonValue>& Entry : *List)
+		{
+			const TSharedPtr<FJsonObject> Obj = Entry->AsObject();
+			FString Name;
+			if (Obj->GetStringField(TEXT("id")) != Id || !Obj->TryGetStringField(TEXT("node_name"), Name)) continue;
+			for (UEdGraphNode* Node : Graph->Nodes)
+			{
+				if (Node && Node->GetName() == Name) return Node;
+			}
+		}
+		return nullptr;
+	}
+
+	static bool Linked(UEdGraphNode* From, const TCHAR* FromPin, UEdGraphNode* To, const TCHAR* ToPin)
+	{
+		UEdGraphPin* Out = From ? From->FindPin(FromPin, EGPD_Output) : nullptr;
+		UEdGraphPin* In = To ? To->FindPin(ToPin, EGPD_Input) : nullptr;
+		return Out && In && Out->LinkedTo.Contains(In);
+	}
+
+	static bool SameGraph(FAutomationTestBase& Test, const TCHAR* What, const FKismetAIStateSnapshot& Before, UEdGraph* Graph)
+	{
+		TArray<FString> Differences;
+		const bool bEqual = FKismetAIStateSnapshot::Compare(Before, KismetAIBatchRecovery::CaptureGraph(Graph), Differences);
+		for (const FString& Difference : Differences) Test.AddError(FString::Printf(TEXT("%s: %s"), What, *Difference));
+		return Test.TestTrue(What, bEqual);
+	}
+}
+
+// The movement half of the hero graph: six nodes, two values and six wires in
+// one call, one compile, saved. The reply names every node it created.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPatchBlueprint_BuildsGraph, "KismetAI.PatchBlueprint.BuildsGraphInOneCall", KismetAIReadRevisionTest::Flags)
+bool FPatchBlueprint_BuildsGraph::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIPatchTest;
+	// Another test may leave saving switched off; these check real saves.
+	KismetAIPersistence::FScopedEvalModeOverride Autosave(false);
+	FFixture F;
+	if (!TestNotNull(TEXT("fixture"), F.Blueprint)) return false;
+	FKismetAIScopedTestGrant Grant({ EKismetAIEntryPoint::Panel }, EKismetAIAuthorityOp::Edit, { *F.Mount.Scope() });
+	Settle(F);
+	UEdGraph* Graph = F.Blueprint->UbergraphPages[0];
+	const int32 NodesBefore = Graph->Nodes.Num();
+
+	FPatch Patch(F.Blueprint);
+	Patch.Args->SetStringField(TEXT("expected_revision"), Revision(Call(TEXT("read_blueprint"), F.Read())));
+	Patch.Node(TEXT("wait"), TEXT("Delay"), nullptr, { { TEXT("Duration"), TEXT("2.0") } })
+		.Node(TEXT("say"), TEXT("Print String"), nullptr, { { TEXT("In String"), TEXT("Done") } })
+		.Node(TEXT("pc"), TEXT("Get Player Controller"), TEXT("GameplayStatics"))
+		.Node(TEXT("w"), TEXT("Get Input Analog Key State"), TEXT("PlayerController"), { { TEXT("Key"), TEXT("W") } })
+		.Node(TEXT("s"), TEXT("Get Input Analog Key State"), TEXT("PlayerController"), { { TEXT("Key"), TEXT("S") } })
+		.Node(TEXT("diff"), TEXT("Select Float"), TEXT("KismetMathLibrary"))
+		.Wire(TEXT("K2Node_Event_0"), TEXT("wait"))          // exec, both pins left out
+		.Wire(TEXT("wait"), TEXT("say"))
+		.Wire(TEXT("pc.ReturnValue"), TEXT("w.self"))
+		.Wire(TEXT("pc"), TEXT("s.Target"))                  // only data output; the editor's label for self
+		.Wire(TEXT("w.Return Value"), TEXT("diff.A"))
+		.Wire(TEXT("s.ReturnValue"), TEXT("diff.B"));
+	const FToolCallOutcome Result = Patch.Send();
+
+	if (!TestTrue(FString::Printf(TEXT("patch applied; problems:\n%s"), *Problems(Result)), Flag(Result, TEXT("applied")))) return false;
+	TestTrue(TEXT("compiled"), Flag(Result, TEXT("compile_success")) && F.Blueprint->Status != BS_Error);
+	TestEqual(TEXT("exactly six nodes were added"), Graph->Nodes.Num(), NodesBefore + 6);
+	const TSharedPtr<FJsonObject>* Outcome = nullptr;
+	if (TestTrue(TEXT("outcome reported"), Result.Typed.Data->TryGetObjectField(TEXT("outcome"), Outcome)))
+	{
+		TestEqual(TEXT("saved once"), (*Outcome)->GetStringField(TEXT("save_status")), FString(TEXT("saved")));
+		TestEqual(TEXT("compile recorded"), (*Outcome)->GetStringField(TEXT("compile_status")), FString(TEXT("succeeded")));
+	}
+	TestFalse(TEXT("a new revision is returned"), Revision(Result).IsEmpty());
+
+	UEdGraphNode* Wait = Find(Result, Graph, TEXT("wait"));
+	UEdGraphNode* Say = Find(Result, Graph, TEXT("say"));
+	UEdGraphNode* Controller = Find(Result, Graph, TEXT("pc"));
+	UEdGraphNode* KeyW = Find(Result, Graph, TEXT("w"));
+	UEdGraphNode* KeyS = Find(Result, Graph, TEXT("s"));
+	UEdGraphNode* Diff = Find(Result, Graph, TEXT("diff"));
+	if (!TestTrue(TEXT("every id maps to a live node"), Wait && Say && Controller && KeyW && KeyS && Diff)) return false;
+	UEdGraphNode* BeginPlay = nullptr;
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		if (Node && Node->GetName() == TEXT("K2Node_Event_0")) BeginPlay = Node;
+	}
+	TestTrue(TEXT("BeginPlay -> Delay"), Linked(BeginPlay, TEXT("then"), Wait, TEXT("execute")));
+	TestTrue(TEXT("Delay -> Print String"), Linked(Wait, TEXT("then"), Say, TEXT("execute")));
+	TestTrue(TEXT("controller -> W target"), Linked(Controller, TEXT("ReturnValue"), KeyW, TEXT("self")));
+	TestTrue(TEXT("controller -> S target"), Linked(Controller, TEXT("ReturnValue"), KeyS, TEXT("self")));
+	TestTrue(TEXT("W -> A"), Linked(KeyW, TEXT("ReturnValue"), Diff, TEXT("A")));
+	TestTrue(TEXT("S -> B"), Linked(KeyS, TEXT("ReturnValue"), Diff, TEXT("B")));
+	TestEqual(TEXT("W key set"), KeyW->FindPin(TEXT("Key"))->DefaultValue, FString(TEXT("W")));
+	TestEqual(TEXT("S key set"), KeyS->FindPin(TEXT("Key"))->DefaultValue, FString(TEXT("S")));
+	TestEqual(TEXT("text set"), Say->FindPin(TEXT("InString"))->DefaultValue, FString(TEXT("Done")));
+	return true;
+}
+
+// One unknown node and one wrong pin: both are reported at once, with the real
+// pins of the node that did resolve, and the graph is exactly as it was.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPatchBlueprint_Refused, "KismetAI.PatchBlueprint.RefusedPatchChangesNothing", KismetAIReadRevisionTest::Flags)
+bool FPatchBlueprint_Refused::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIPatchTest;
+	// Another test may leave saving switched off; these check real saves.
+	KismetAIPersistence::FScopedEvalModeOverride Autosave(false);
+	FFixture F;
+	if (!TestNotNull(TEXT("fixture"), F.Blueprint)) return false;
+	FKismetAIScopedTestGrant Grant({ EKismetAIEntryPoint::Panel }, EKismetAIAuthorityOp::Edit, { *F.Mount.Scope() });
+	Settle(F);
+	UEdGraph* Graph = F.Blueprint->UbergraphPages[0];
+	const FString Before = Revision(Call(TEXT("read_blueprint"), F.Read()));
+	const FKismetAIStateSnapshot Baseline = KismetAIBatchRecovery::CaptureGraph(Graph);
+	const bool bDirtyBefore = F.Blueprint->GetOutermost()->IsDirty();
+
+	FPatch Bad(F.Blueprint);
+	Bad.Args->SetStringField(TEXT("expected_revision"), Before);
+	Bad.Node(TEXT("say"), TEXT("Print String"))
+		.Node(TEXT("ghost"), TEXT("No Such Node Anywhere 9f3"))
+		.Wire(TEXT("K2Node_Event_0"), TEXT("say"))
+		.Wire(TEXT("say.Finished"), TEXT("ghost"))
+		.Wire(TEXT("say.NoSuchPin"), TEXT("K2Node_Event_0.execute"));
+	const FToolCallOutcome Refused = Bad.Send();
+
+	TestFalse(TEXT("not applied"), Flag(Refused, TEXT("applied")));
+	TestTrue(TEXT("rolled back and verified"), Flag(Refused, TEXT("rolled_back")) && Flag(Refused, TEXT("retry_safe")));
+	const FString Report = Problems(Refused);
+	TestTrue(FString::Printf(TEXT("the unknown node is named:\n%s"), *Report), Report.Contains(TEXT("[NODE_NOT_FOUND] nodes[1] (ghost)")));
+	TestTrue(TEXT("the wire to it is explained"), Report.Contains(TEXT("'ghost' was not created")));
+	TestTrue(TEXT("the wrong pin lists the real outputs"), Report.Contains(TEXT("[PIN_NOT_FOUND] connections[2]")) && Report.Contains(TEXT("then:exec")));
+	const TArray<TSharedPtr<FJsonValue>>* Nodes = nullptr;
+	if (TestTrue(TEXT("node reports returned"), Refused.Typed.Data.IsValid() && Refused.Typed.Data->TryGetArrayField(TEXT("nodes"), Nodes) && Nodes->Num() == 2))
+	{
+		const TSharedPtr<FJsonObject> Say = (*Nodes)[0]->AsObject();
+		TestTrue(TEXT("the resolved node shows its pins"), Say->HasField(TEXT("inputs")) && Say->GetArrayField(TEXT("inputs")).Num() > 2);
+		TestFalse(TEXT("a node that no longer exists has no name"), Say->HasField(TEXT("node_name")));
+	}
+	SameGraph(*this, TEXT("graph equals its state before the refused patch"), Baseline, Graph);
+	TestEqual(TEXT("package dirtiness unchanged"), F.Blueprint->GetOutermost()->IsDirty(), bDirtyBefore);
+	TestEqual(TEXT("revision unchanged"), Revision(Call(TEXT("read_blueprint"), F.Read())), Before);
+
+	// The corrected patch then applies.
+	FPatch Good(F.Blueprint);
+	Good.Args->SetStringField(TEXT("expected_revision"), Before);
+	Good.Node(TEXT("say"), TEXT("Print String")).Wire(TEXT("K2Node_Event_0"), TEXT("say"));
+	const FToolCallOutcome Applied = Good.Send();
+	TestTrue(FString::Printf(TEXT("the corrected patch applies; problems:\n%s"), *Problems(Applied)), Flag(Applied, TEXT("applied")));
+	return true;
+}
+
+// A dry run and a patch that does not compile both run the whole change and
+// then undo it; only keep_on_compile_error keeps a Blueprint that is broken.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPatchBlueprint_DryRunAndCompile, "KismetAI.PatchBlueprint.DryRunAndCompileFailureUndo", KismetAIReadRevisionTest::Flags)
+bool FPatchBlueprint_DryRunAndCompile::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIPatchTest;
+	// Another test may leave saving switched off; these check real saves.
+	KismetAIPersistence::FScopedEvalModeOverride Autosave(false);
+	FFixture F;
+	if (!TestNotNull(TEXT("fixture"), F.Blueprint)) return false;
+	FKismetAIScopedTestGrant Grant({ EKismetAIEntryPoint::Panel }, EKismetAIAuthorityOp::Edit, { *F.Mount.Scope() });
+	// A Create Widget with no class, wired to BeginPlay: three compiles report it.
+	AddExpectedError(TEXT("must have a class specified"), EAutomationExpectedErrorFlags::Contains, 0);
+	Settle(F);
+	UEdGraph* Graph = F.Blueprint->UbergraphPages[0];
+	const FString Before = Revision(Call(TEXT("read_blueprint"), F.Read()));
+	const FKismetAIStateSnapshot Baseline = KismetAIBatchRecovery::CaptureGraph(Graph);
+	const int32 NodesBefore = Graph->Nodes.Num();
+
+	auto Valid = [&F, &Before]()
+	{
+		FPatch Patch(F.Blueprint);
+		Patch.Args->SetStringField(TEXT("expected_revision"), Before);
+		Patch.Node(TEXT("wait"), TEXT("Delay")).Node(TEXT("say"), TEXT("Print String"))
+			.Wire(TEXT("K2Node_Event_0"), TEXT("wait")).Wire(TEXT("wait"), TEXT("say"));
+		return Patch;
+	};
+	auto Broken = [&F, &Before]()
+	{
+		FPatch Patch(F.Blueprint);
+		Patch.Args->SetStringField(TEXT("expected_revision"), Before);
+		Patch.Node(TEXT("widget"), TEXT("Create Widget")).Wire(TEXT("K2Node_Event_0"), TEXT("widget"));
+		return Patch;
+	};
+
+	const FToolCallOutcome DryRun = Valid().Send(TEXT("dry_run"));
+	TestTrue(FString::Printf(TEXT("dry run passes; problems:\n%s"), *Problems(DryRun)), Flag(DryRun, TEXT("valid")) && Flag(DryRun, TEXT("compile_success")));
+	TestFalse(TEXT("dry run applies nothing"), Flag(DryRun, TEXT("applied")));
+	SameGraph(*this, TEXT("graph unchanged by the dry run"), Baseline, Graph);
+	TestTrue(TEXT("Blueprint still compiles after the dry run"), F.Blueprint->Status != BS_Error);
+	TestEqual(TEXT("revision unchanged by the dry run"), Revision(Call(TEXT("read_blueprint"), F.Read())), Before);
+
+	const FToolCallOutcome DryBroken = Broken().Send(TEXT("dry_run"));
+	TestFalse(TEXT("a dry run predicts the compile failure"), Flag(DryBroken, TEXT("valid")) || Flag(DryBroken, TEXT("compile_success")));
+	SameGraph(*this, TEXT("graph unchanged by the failing dry run"), Baseline, Graph);
+
+	const FToolCallOutcome Undone = Broken().Send();
+	TestFalse(TEXT("a patch that does not compile is not applied"), Flag(Undone, TEXT("applied")));
+	TestTrue(TEXT("it is rolled back and verified"), Flag(Undone, TEXT("rolled_back")));
+	const TArray<TSharedPtr<FJsonValue>>* Messages = nullptr;
+	TestTrue(TEXT("the compile error is reported"), Undone.Typed.Data.IsValid()
+		&& Undone.Typed.Data->TryGetArrayField(TEXT("compile_messages"), Messages) && Messages->Num() > 0);
+	SameGraph(*this, TEXT("graph unchanged by the undone patch"), Baseline, Graph);
+	TestTrue(TEXT("the restored Blueprint compiles again"), F.Blueprint->Status != BS_Error);
+	TestEqual(TEXT("revision unchanged by the undone patch"), Revision(Call(TEXT("read_blueprint"), F.Read())), Before);
+
+	const FToolCallOutcome Kept = Broken().Send(TEXT("keep_on_compile_error"));
+	TestTrue(TEXT("keep_on_compile_error keeps it"), Flag(Kept, TEXT("applied")));
+	TestEqual(TEXT("the node stays"), Graph->Nodes.Num(), NodesBefore + 1);
+	TestTrue(TEXT("and the Blueprint is left not compiling"), F.Blueprint->Status == BS_Error);
+	return true;
+}
+
+// A key written in struct form is stored as the bare key name, and a value that
+// is not a key is refused instead of being reported as set.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPatchBlueprint_KeyValues, "KismetAI.PatchBlueprint.KeyValuesAreStoredOrRefused", KismetAIReadRevisionTest::Flags)
+bool FPatchBlueprint_KeyValues::RunTest(const FString& Parameters)
+{
+	using namespace KismetAIPatchTest;
+	KismetAIPersistence::FScopedEvalModeOverride Autosave(false);
+	FFixture F;
+	if (!TestNotNull(TEXT("fixture"), F.Blueprint)) return false;
+	FKismetAIScopedTestGrant Grant({ EKismetAIEntryPoint::Panel }, EKismetAIAuthorityOp::Edit, { *F.Mount.Scope() });
+	Settle(F);
+	UEdGraph* Graph = F.Blueprint->UbergraphPages[0];
+	const FKismetAIStateSnapshot Baseline = KismetAIBatchRecovery::CaptureGraph(Graph);
+
+	FPatch Bad(F.Blueprint);
+	Bad.Node(TEXT("k"), TEXT("Get Input Analog Key State"), nullptr, { { TEXT("Key"), TEXT("(KeyName=\"NoSuchKey9f3\")") } });
+	const FToolCallOutcome Refused = Bad.Send(TEXT("keep_on_compile_error"));
+	TestFalse(TEXT("an unknown key is not applied"), Flag(Refused, TEXT("applied")));
+	TestTrue(FString::Printf(TEXT("and is reported:\n%s"), *Problems(Refused)), Problems(Refused).Contains(TEXT("INVALID_DEFAULT")));
+	SameGraph(*this, TEXT("graph unchanged by the refused key"), Baseline, Graph);
+
+	FPatch Good(F.Blueprint);
+	Good.Node(TEXT("w"), TEXT("Get Input Analog Key State"), nullptr, { { TEXT("Key"), TEXT("(KeyName=\"W\")") } })
+		.Node(TEXT("s"), TEXT("Get Input Analog Key State"), nullptr, { { TEXT("Key"), TEXT("S") } });
+	const FToolCallOutcome Applied = Good.Send(TEXT("keep_on_compile_error"));
+	if (!TestTrue(FString::Printf(TEXT("patch applied; problems:\n%s"), *Problems(Applied)), Flag(Applied, TEXT("applied")))) return false;
+	for (const TPair<const TCHAR*, const TCHAR*>& Want : { TPair<const TCHAR*, const TCHAR*>(TEXT("w"), TEXT("W")), TPair<const TCHAR*, const TCHAR*>(TEXT("s"), TEXT("S")) })
+	{
+		UEdGraphNode* Node = Find(Applied, Graph, Want.Key);
+		UEdGraphPin* Key = Node ? Node->FindPin(TEXT("Key"), EGPD_Input) : nullptr;
+		if (TestNotNull(*FString::Printf(TEXT("%s has a Key pin"), Want.Key), Key))
+		{
+			TestEqual(*FString::Printf(TEXT("%s stores the bare key name"), Want.Key), Key->DefaultValue, FString(Want.Value));
+		}
+	}
+	return true;
+}
+

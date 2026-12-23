@@ -101,6 +101,7 @@ namespace KismetAITestFakes
 		TArray<TSharedPtr<FJsonValue>> Tools;
 		FString SystemPrompt;
 		int32 MaxTokens = 0;
+		FString PromptCacheKey;
 		bool bWithRetry = false;
 	};
 
@@ -152,6 +153,7 @@ namespace KismetAITestFakes
 			Cap.Tools = Request.Tools;
 			Cap.SystemPrompt = Request.SystemPrompt;
 			Cap.MaxTokens = Request.Config.MaxTokens;
+			Cap.PromptCacheKey = Request.Config.PromptCacheKey;
 			Cap.bWithRetry = bWithRetry;
 			const int32 Index = Requests.Add(MoveTemp(Cap));
 

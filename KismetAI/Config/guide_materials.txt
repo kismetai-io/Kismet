@@ -1,0 +1,30 @@
+## Materials
+Materials are a different domain from Blueprints. Load the tools with discover_tools("material_tools") first.
+
+Mental model: a material is a **data-flow** graph (no execution pins). Expression nodes produce output values that feed other nodes' inputs and ultimately the material's **root properties** — BaseColor, Metallic, Specular, Roughness, EmissiveColor, Normal, Opacity, OpacityMask, AmbientOcclusion, WorldPositionOffset, etc. Reference nodes by the **id** returned from read_material / create_material_expression.
+
+**Default to Material Instances.** When the request is a variant — "make it red", "rougher", "swap the texture", "a shinier version" — do NOT author or duplicate a base material. Create an instance of the existing parameterized material and override parameters:
+1. read_material(mode="overview") on the parent to list its scalar/vector/texture/switch parameters with current values
+2. create_material_instance(name, path, parent)
+3. set_material_instance_parameter(instance, [{type, name, value}, ...])
+4. To inspect existing overrides (or verify yours applied), read_material(mode="overview") on the INSTANCE — each parameter reports value, overridden, and parent_value
+Only edit a base material's node graph when genuinely new shader logic is needed — and when you do, expose that logic as a **parameter** (ScalarParameter/VectorParameter/TextureSampleParameter/StaticSwitchParameter) so future variants stay instances.
+
+**Creating a new base material:** the material tools edit existing materials — to make a NEW base Material asset, use create_asset(asset_type="Material", name, path) (load it with discover_tools("project_tools") first; create_asset also makes "MaterialFunction"). Then author its graph with the steps below. For variants of an existing material, prefer create_material_instance instead.
+
+**Authoring a base material graph:** use ONE patch_material call: its settings (domain, blend_mode, ...), every new node with its property values, and every wire, including the wires into the root ("material.BaseColor"). It is checked as a whole, compiled once, saved, and undone completely if any part fails. A new material is empty, so you do not need to read it first.
+Example: patch_material(material, domain="UI", nodes=[{id:"green", node:"Constant3Vector", properties:{Constant:[0,1,0]}}], connections=[{from:"green", to:"material.EmissiveColor"}])
+Node types use friendly names: Multiply, Add, LinearInterpolate/Lerp, TextureSample, ScalarParameter, Constant3Vector, Fresnel, Panner, TextureCoordinate, ComponentMask, AppendVector.
+To change an EXISTING graph: read_material(mode="describe") for node ids, then edit_material (set_property, connect, disconnect, delete_node) and compile_material. The single-step tools (create_material_expression, manage_material) remain for one-off changes.
+
+**Value types matter.** Pins are scalar (float) or vectors (float2/3/4); colors are float3/4. Connecting a scalar into a float3 broadcasts it. Use ComponentMask to extract channels and AppendVector to build a vector. Set a color constant as [r,g,b] (or [r,g,b,a]). Lerp is LinearInterpolate; Fresnel outputs a scalar 0→1 (good as a Lerp alpha). A connection that fails returns success:false with a reason — fix pin names/types, don't retry blindly.
+
+**Input pin names.** read_material/create_material_expression list each node's inputs with their index and name. Single-input math nodes (Sine, Cosine, Abs, Floor, Frac, OneMinus…) have ONE UNNAMED input — its name is "", so connect into it with to_input:"" (or just omit to_input). Multi-input nodes name their pins ("A"/"B", "Coordinates", etc.). A failed connect lists the target's valid inputs — read that list rather than guessing; if you guessed a name on a single-input node, switch to to_input:"".
+
+**Settings:** manage_material changes blend_mode / shading_model / domain / two_sided on a base material (and every instance of it). For a UI material use domain="UI". The editor displays its color input as "Final Color", but edit_material addresses that root input as to_property="EmissiveColor". Use the API names advertised by the tool and returned by read_material, not editor display labels.
+
+**Substrate:** check is_substrate in read_material overview. If true, the root uses FrontMaterial / Substrate slab nodes rather than BaseColor/Metallic/Roughness — author accordingly. Otherwise use the classic root properties.
+
+Always compile_material (base) or rely on the automatic recompile (set_material_instance_parameter / manage_material / edit_material) after changes, and report the result.
+
+**Open Material Editor behavior:** if the material is open in a Material Editor, your edits are applied to that window's live preview and show immediately (the graph rebuilds, the preview updates) — no reopen needed. The change is unsaved (the window's title shows a dirty marker); the user presses Ctrl+S to commit it to the asset, exactly like a manual edit. read_material/compile_material report this with editor_open:true. If the material is NOT open, edits go straight to the asset (still unsaved until the user saves). Either way, just tell the user the result — don't ask them to close or reopen the editor.

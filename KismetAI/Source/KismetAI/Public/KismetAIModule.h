@@ -383,6 +383,8 @@ public:
 	KISMETAI_API FToolExecutionResult DoCreateAsset(const TSharedPtr<FJsonObject>& Args);
 	KISMETAI_API FToolExecutionResult DoManageAsset(const TSharedPtr<FJsonObject>& Args);
 	KISMETAI_API FToolExecutionResult DoInsertNode(const TSharedPtr<FJsonObject>& Args);
+	KISMETAI_API FToolExecutionResult DoPatchBlueprint(const TSharedPtr<FJsonObject>& Args);
+	KISMETAI_API FToolExecutionResult DoPatchMaterial(const TSharedPtr<FJsonObject>& Args);
 
 	// Run a typed handler on the game thread (UObject access) and return its
 	// result. The typed counterpart of ExecuteHandlerDirect's bounce, for
@@ -695,6 +697,11 @@ private:
 	};
 
 	TMap<FString, FDiffState> DiffStates;      // Keyed by session ID
+
+	// Set while DoPatchBlueprint drives DoInsertNode and DoEditGraph: they apply
+	// their change and leave the compile, the save and the rollback to the patch.
+	// Game thread only.
+	bool bDeferGraphFinalize = false;
 
 	FDiffState& GetOrCreateDiffState(const FString& SessionId);
 	FDiffState* GetActiveDiffState();

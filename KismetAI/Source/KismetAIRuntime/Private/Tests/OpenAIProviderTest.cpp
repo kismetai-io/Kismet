@@ -197,7 +197,7 @@ bool FOpenAIProvider_BodyShape_TopLevel::RunTest(const FString& Parameters)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 3.2 — Tools transformation: input_schema -> parameters, no strict
+// 3.2 — Tools transformation: input_schema -> parameters, strict off
 // ─────────────────────────────────────────────────────────────────────────────
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOpenAIProvider_BodyShape_ToolsTransform,
@@ -221,7 +221,7 @@ bool FOpenAIProvider_BodyShape_ToolsTransform::RunTest(const FString& Parameters
 	TestEqual(TEXT("tools has correct count"), ToolsArray->Num(), 2);
 
 	// Each tool must be {type:function, name, description, parameters}
-	// and must NOT have input_schema or strict
+	// and must NOT have input_schema
 	const TSharedPtr<FJsonObject>* Tool0Ptr;
 	TestTrue(TEXT("tools[0] is object"), (*ToolsArray)[0]->TryGetObject(Tool0Ptr));
 	const TSharedPtr<FJsonObject>& Tool0 = *Tool0Ptr;
@@ -241,7 +241,10 @@ bool FOpenAIProvider_BodyShape_ToolsTransform::RunTest(const FString& Parameters
 	// input_schema renamed to parameters
 	TestTrue(TEXT("tools[0].parameters present"), Tool0->HasField(TEXT("parameters")));
 	TestFalse(TEXT("tools[0].input_schema absent"), Tool0->HasField(TEXT("input_schema")));
-	TestFalse(TEXT("tools[0].strict absent"), Tool0->HasField(TEXT("strict")));
+	// Absent, the API may make every optional argument required.
+	bool bStrict = true;
+	TestTrue(TEXT("tools[0].strict present"), Tool0->TryGetBoolField(TEXT("strict"), bStrict));
+	TestFalse(TEXT("tools[0].strict is false"), bStrict);
 
 	return true;
 }
@@ -987,5 +990,51 @@ bool FOpenAIProvider_Headers_EmptyKey::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("Authorization header present even with empty key"), bHasAuthHeader);
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOpenAIProvider_PromptCacheKey,
+	"KismetAI.Provider.OpenAIBodyShape.PromptCacheKey",
+	OpenAIProviderTestFlags)
+bool FOpenAIProvider_PromptCacheKey::RunTest(const FString& Parameters)
+{
+	FOpenAIProvider Provider;
+	auto KeyFor = [&Provider](const TCHAR* Profile, const TCHAR* Key)
+	{
+		FKismetAIAgentConfig Cfg = MakeOpenAIConfig(TEXT("gpt-5-mini"));
+		Cfg.ProviderId = Profile;
+		Cfg.PromptCacheKey = Key;
+		FLLMRequestShape Shape;
+		FString Sent;
+		Provider.BuildRequestBody(Cfg, {}, {}, TEXT("prompt"), Shape)->TryGetStringField(TEXT("prompt_cache_key"), Sent);
+		return Sent;
+	};
+	TestEqual(TEXT("OpenAI API"), KeyFor(TEXT("openai"), TEXT("session-1")), FString(TEXT("session-1")));
+	TestEqual(TEXT("ChatGPT plan"), KeyFor(TEXT("openai-codex"), TEXT("session-1")), FString(TEXT("session-1")));
+	TestEqual(TEXT("no session, no key"), KeyFor(TEXT("openai"), TEXT("")), FString());
+	TestEqual(TEXT("other Responses providers are not sent the field"), KeyFor(TEXT("xai"), TEXT("session-1")), FString());
+
+	// The ChatGPT plan backend does not cache `instructions`, so the prompt goes
+	// first in the input there; every other provider keeps it in `instructions`.
+	auto BodyFor = [&Provider](const TCHAR* Profile)
+	{
+		FKismetAIAgentConfig Cfg = MakeOpenAIConfig(TEXT("gpt-5-mini"));
+		Cfg.ProviderId = Profile;
+		FLLMRequestShape Shape;
+		return Provider.BuildRequestBody(Cfg, {}, {}, TEXT("THE-PROMPT"), Shape);
+	};
+	const TSharedPtr<FJsonObject> Plan = BodyFor(TEXT("openai-codex"));
+	const TArray<TSharedPtr<FJsonValue>>& PlanInput = Plan->GetArrayField(TEXT("input"));
+	if (TestEqual(TEXT("plan: the prompt is the only input item of an empty history"), PlanInput.Num(), 1))
+	{
+		TestEqual(TEXT("plan: sent as a developer message"), PlanInput[0]->AsObject()->GetStringField(TEXT("role")), FString(TEXT("developer")));
+		TestEqual(TEXT("plan: with the whole prompt"), PlanInput[0]->AsObject()->GetStringField(TEXT("content")), FString(TEXT("THE-PROMPT")));
+	}
+	const FString PlanInstructions = Plan->GetStringField(TEXT("instructions"));
+	TestTrue(TEXT("plan: instructions stay present, short and without the prompt"),
+		!PlanInstructions.IsEmpty() && PlanInstructions.Len() < 200 && !PlanInstructions.Contains(TEXT("THE-PROMPT")));
+	const TSharedPtr<FJsonObject> Api = BodyFor(TEXT("openai"));
+	TestEqual(TEXT("API: the prompt stays in instructions"), Api->GetStringField(TEXT("instructions")), FString(TEXT("THE-PROMPT")));
+	TestEqual(TEXT("API: no extra input item"), Api->GetArrayField(TEXT("input")).Num(), 0);
 	return true;
 }

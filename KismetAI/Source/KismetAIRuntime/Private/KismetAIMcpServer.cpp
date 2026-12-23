@@ -18,8 +18,8 @@ namespace
 	// descriptions carry the detail, this only sets the working order.
 	const TCHAR* const ServerInstructions =
 		TEXT("KismetAI drives the open Unreal Editor. Work in a read -> edit -> compile -> verify loop: ")
-		TEXT("read_blueprint (mode describe/overview/t3d) before changing a graph, prefer insert_node and ")
-		TEXT("edit_blueprint over hand-written T3D, call compile_blueprint after every change and fix what it ")
+		TEXT("read_blueprint (mode describe/overview/t3d) before changing a graph, prefer patch_blueprint (several ")
+		TEXT("nodes and their wires, checked and applied as one), insert_node and edit_blueprint over hand-written T3D, call compile_blueprint after every change and fix what it ")
 		TEXT("reports. Asset paths look like /Game/Folder/BP_Name. Tools run on the editor's game thread one ")
 		TEXT("at a time.");
 

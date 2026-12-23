@@ -259,6 +259,9 @@ struct FKismetAIAgentConfig
 	// Resolved once at admission/request construction; providers never reread
 	// routing or budget environment variables for a frozen run.
 	bool bProviderEnvironmentResolved = false;
+	// Groups one session's requests for the provider's prompt cache. Set per turn
+	// from the session id; never persisted.
+	FString PromptCacheKey;
 	FString ProviderOrganization;
 	FString ProviderProject;
 	FString AdaptiveOutputTokensOverride;
@@ -738,6 +741,10 @@ private:
 	FString CurrentSessionId;
 	TMap<FString, FString> ObservedAssetRevisions; // Worker-owned, reset for each admitted run.
 	bool bRequireReadRevision = false;
+	// Revision -> the revision this turn's own edit turned it into. Lets several
+	// edits sent in one turn share the revision they were planned against.
+	// Worker-owned, reset for each tool batch.
+	TMap<FString, FString> TurnRevisionSuccessors;
 	FString SessionBlueprintPath;  // Tracked for session_meta
 	FJournalAppendHook JournalAppendHook;
 
@@ -748,6 +755,8 @@ private:
 	// Cached config files (loaded once on first call)
 	FString CachedSystemPrompt;
 	FString CachedCompactPrompt;
+	TMap<FString, FString> CachedDomainGuides; // domain -> Config/guide_<domain>.txt
+	void AddDomainGuide(const FString& Requested, const TSharedPtr<FJsonObject>& Result) const;
 	TArray<TSharedPtr<FJsonValue>> CachedCoreToolsArray;     // Always sent (core + discover_tools)
 	TMap<FString, TSharedPtr<FJsonValue>> ExtendedToolsMap;   // Keyed by tool name, loaded on demand
 	TArray<TSharedPtr<FJsonValue>> ActiveToolsArray;          // Composed per API call (core + discovered)

@@ -238,6 +238,18 @@ bool FKismetAIProviderRegistry::LoadFromJson(const FString& Json, FString& OutEr
 		}
 		Obj.TryGetStringField(TEXT("responses_path"), P.ResponsesPath);
 		Obj.TryGetBoolField(TEXT("responses_stateless"), P.bResponsesStateless);
+		Obj.TryGetBoolField(TEXT("prompt_cache_key"), P.bPromptCacheKey);
+		Obj.TryGetBoolField(TEXT("system_prompt_as_message"), P.bSystemPromptAsMessage);
+		if (P.bSystemPromptAsMessage && P.Protocol != EKismetAIWireProtocol::OpenAIResponses)
+		{
+			OutError = FString::Printf(TEXT("provider '%s': system_prompt_as_message needs the openai_responses protocol"), *P.Id);
+			return false;
+		}
+		if (P.bPromptCacheKey && P.Protocol != EKismetAIWireProtocol::OpenAIResponses)
+		{
+			OutError = FString::Printf(TEXT("provider '%s': prompt_cache_key needs the openai_responses protocol"), *P.Id);
+			return false;
+		}
 		if ((!P.ResponsesPath.IsEmpty() || P.bResponsesStateless) && P.Protocol != EKismetAIWireProtocol::OpenAIResponses)
 		{
 			OutError = FString::Printf(TEXT("provider '%s': responses_* fields need the openai_responses protocol"), *P.Id);
