@@ -411,8 +411,9 @@ One run with a real model, from the built app with the real host (Claude Opus 5.
 "add an actor class with an Answer property, rebuild, make a Blueprint of it". It wrote `AnswerActor.h` and `AnswerActor.cpp`,
 asked before the rebuild, rebuilt and restarted the editor in 19 s, and created, compiled and saved `BP_AnswerActor`. About
 45 s from Send to "3 changes +23 ✓ Compiled ✓ Saved". The window showed 51,068/1M tokens (5%) and $0.54 (estimate), turn 8.
-Two rows were drawn poorly and were left: a search row reads "Searched for" with nothing after it, and one row shows the
-tool's own name, `discover_tools`.
+Two rows were drawn poorly and were fixed in `desktop/ui/model.js` (shared): `search_files` without a pattern read
+"Searched for" with nothing after it and now reads "Listed files in Source", and `discover_tools` showed its own name and
+now reads "Loaded more tools". The model test is 41 of 41 with both; the window test was not rerun for this, because a real key was stored.
 ### Done when, on macOS
 
 | Condition | True? | Evidence, from the final code |
