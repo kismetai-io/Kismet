@@ -317,7 +317,7 @@ const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const nice = text => { const parsed = parse(text); return parsed?.error?.message ?? (parsed ? JSON.stringify(parsed, null, 2) : plain(text)); };
 const cut = text => text.length > 20000 ? `${text.slice(0, 20000)}\n…` : text;
 const errorLines = row => row.diagnostics.filter(d => d.severity === "error")
-  .flatMap((d, i) => [...(i ? ["\n"] : []), { dim: place(d) }, " ", { bad: d.message }]);
+  .flatMap((d, i) => [...(i ? ["\n"] : []), { dim: place(d) }, " ", ...(d.code ? [{ dim: d.code }, " "] : []), { bad: d.message }]);
 const signed = (sign, text) => text ? text.replace(/\n$/, "").split("\n").map(line => `${sign}${line}`).join("\n") : "";
 const replaced = args => [{ minus: signed("-", args.old_text) }, args.old_text && args.new_text ? (/\n./.test(args.old_text + args.new_text) ? "\n" : "  ") : "", { plus: signed("+", args.new_text) }].filter(part => typeof part !== "object" || Object.values(part)[0]);
 

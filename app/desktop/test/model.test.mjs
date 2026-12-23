@@ -200,6 +200,13 @@ test("a build that failed and was fixed later is shown as resolved, with the fix
   assert.deepEqual([said(step[3]), step[3].bar], ["Rebuilt and restarted Unreal Editor · 32 s", [3.4, 6.4, 22.3]]);
 });
 
+test("a compile error is shown with the compiler's code, when it has one", () => {
+  const words = code => view([user("x"), header, tool("restart_editor", {}, "failed", "", { diagnostics: [{ file: "Source/A.cpp", line: 5, severity: "error", ...code, message: "undeclared" }] })])[2]
+    .detail.text.map(part => typeof part === "string" ? part : Object.values(part)[0]).join("");
+  assert.equal(words({ code: "C2065" }), "A.cpp:5 C2065 undeclared");
+  assert.equal(words({}), "A.cpp:5 undeclared");
+});
+
 test("the result line counts the changes and names what is not saved", () => {
   const rows = [user("x"), header, tool("restart_editor"), tool("create_asset", { path: "/Game/T", name: "BP_A" }, "done", outcome("/Game/T/BP_A", false))];
   const result = view(rows, { outcome: "partial", error: "" }, { dirty: ["/Game/T/BP_A"] }).at(-1);
