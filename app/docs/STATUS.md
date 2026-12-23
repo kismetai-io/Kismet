@@ -406,7 +406,13 @@ Known after this rerun:
 
 Not verified on Windows: a file dropped on the message box from Explorer (the same command was called with Windows paths
 instead); a run that ends as `partial`; the window on a real 150% display (the scale was set through the debug port);
-the comparison with the mockup; a run with a real model.
+the comparison with the mockup.
+One run with a real model, from the built app with the real host (Claude Opus 5.5, effort High, key typed into Settings):
+"add an actor class with an Answer property, rebuild, make a Blueprint of it". It wrote `AnswerActor.h` and `AnswerActor.cpp`,
+asked before the rebuild, rebuilt and restarted the editor in 19 s, and created, compiled and saved `BP_AnswerActor`. About
+45 s from Send to "3 changes +23 ✓ Compiled ✓ Saved". The window showed 51,068/1M tokens (5%) and $0.54 (estimate), turn 8.
+Two rows were drawn poorly and were left: a search row reads "Searched for" with nothing after it, and one row shows the
+tool's own name, `discover_tools`.
 ### Done when, on macOS
 
 | Condition | True? | Evidence, from the final code |
