@@ -167,6 +167,7 @@ const STEPS = {
   insert_node: ["Adding a node to", "Added a node to", "Could not add a node to", "asset"],
   search_assets: ["Searching assets", "Searched assets", "Could not search assets", "query"],
   read_logs: ["Reading the editor log", "Read the editor log", "Could not read the editor log"],
+  discover_tools: ["Loading more tools", "Loaded more tools", "Could not load more tools"],
 };
 
 const ASSET_ACTIONS = {
@@ -183,14 +184,18 @@ function assetName(args) {
 }
 
 const OTHER_ASSET = ["Creating", "Created", "Could not create", "asset"];
+/** search_files without a pattern lists files. */
+const LISTING = ["Listing files in", "Listed files in", "Could not list files in", "place"];
+const listed = args => [args?.folder, args?.glob].filter(part => typeof part === "string" && part).join(" ") || "the project";
 const isBlueprint = args => !args?.asset_type || /blueprint/i.test(args.asset_type);
 
 /** A call in words: what is done, to what, of which kind, and for a changed file how many lines. */
 export function stepLabel(name, args, status) {
-  const known = name === "manage_asset" ? ASSET_ACTIONS[args?.action] : name === "create_asset" && !isBlueprint(args) ? OTHER_ASSET : STEPS[name];
+  const known = name === "manage_asset" ? ASSET_ACTIONS[args?.action] : name === "create_asset" && !isBlueprint(args) ? OTHER_ASSET
+    : name === "search_files" && typeof args?.pattern !== "string" ? LISTING : STEPS[name];
   if (!known) return { verb: "", target: callSummary(name, args), added: 0, removed: 0, badge: "" };
   const [running, done, failed, key] = known;
-  const target = key === "asset" ? assetName(args)
+  const target = key === "asset" ? assetName(args) : key === "place" ? listed(args)
     : key && typeof args?.[key] === "string" ? (key === "path" ? base(args[key]) : args[key]) : "";
   const { added, removed } = status === "failed" ? { added: 0, removed: 0 } : written(name, args);
   const badge = !target ? "" : key === "asset" ? "BP" : key === "path" && isSource(target) ? "C++" : "";

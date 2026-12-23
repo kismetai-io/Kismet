@@ -118,6 +118,10 @@ test("a call is said in words, with the file's name and the lines written", () =
   assert.deepEqual(stepLabel("write_file", { path: "Source\\Game\\Answer.h", content: "a" }, "running"), { verb: "Writing", target: "Answer.h", added: 1, removed: 0, badge: "C++" });
   assert.deepEqual(stepLabel("edit_file", { path: "A.cpp" }, "failed"), { verb: "Could not edit", target: "A.cpp", added: 0, removed: 0, badge: "C++" });
   assert.deepEqual(stepLabel("search_files", { pattern: "Sprint" }, "done"), { verb: "Searched for", target: "Sprint", added: 0, removed: 0, badge: "" });
+  // Without a pattern it lists files, and says where.
+  assert.deepEqual(stepLabel("search_files", { folder: "Source" }, "done"), { verb: "Listed files in", target: "Source", added: 0, removed: 0, badge: "" });
+  assert.deepEqual([stepLabel("search_files", { folder: "Source", glob: "*.h" }, "running"), stepLabel("search_files", {}, "failed")].map(l => `${l.verb} ${l.target}`), ["Listing files in Source *.h", "Could not list files in the project"]);
+  assert.deepEqual(stepLabel("discover_tools", { tool_name: "project_tools" }, "done"), { verb: "Loaded more tools", target: "", added: 0, removed: 0, badge: "" });
   assert.equal(stepLabel("restart_editor", {}, "running").verb, "Rebuilding and restarting Unreal Editor");
   // A call whose result was never recorded is not called failed.
   assert.equal(stepLabel("restart_editor", {}, "unknown").verb, "Rebuilt and restarted Unreal Editor");
